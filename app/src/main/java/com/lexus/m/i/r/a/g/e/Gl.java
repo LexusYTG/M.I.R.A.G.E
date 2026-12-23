@@ -118,12 +118,13 @@ final class Gl {
         pass(t.fbo, t.w, t.h);
     }
 
+    private static final int[] SCREEN = {GLES30.GL_COLOR}, TEXTURE = {GLES30.GL_COLOR_ATTACHMENT0};
+
     /** Destino de una pasada a pantalla completa. Invalidar evita que la GPU recargue lo anterior. */
     static void pass(int fbo, int w, int h) {
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, fbo);
         GLES30.glViewport(0, 0, w, h);
-        GLES30.glInvalidateFramebuffer(GLES30.GL_FRAMEBUFFER, 1,
-                new int[]{fbo == 0 ? GLES30.GL_COLOR : GLES30.GL_COLOR_ATTACHMENT0}, 0);
+        GLES30.glInvalidateFramebuffer(GLES30.GL_FRAMEBUFFER, 1, fbo == 0 ? SCREEN : TEXTURE, 0);
     }
 
     static void texture(int unit, int tex) {

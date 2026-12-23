@@ -15,8 +15,8 @@ import java.nio.ByteBuffer;
  */
 final class SIFG {
 
-    /** Frames que hay que conservar: anterior, actual y el que está llegando. */
-    static final int SLOTS = 3;
+    /** Frames que se conservan: el par que se muestra, el siguiente ya listo y el que está llegando. */
+    static final int SLOTS = 4;
     private static final int COARSEST = 5;
 
     private final int srcW, srcH;
@@ -28,8 +28,10 @@ final class SIFG {
     private final Gl.Target[][] search = new Gl.Target[COARSEST + 1][2]; // [nivel][sentido]
     private final Gl.Target[][] field = new Gl.Target[2][2];             // [juego][sentido]
     private final Gl.Target[] hud = new Gl.Target[2];
-    private final Gl.Target selected, selectedRaw, motion, diff, dummy;
-    private final int pbo;
+    private final Gl.Target[] selected = new Gl.Target[2];       // [juego]
+    private final Gl.Target selectedRaw, motion, diff, dummy;
+    private final int[] pbo = new int[SLOTS];                    // comparación de cada slot
+    private final long[] fence = new long[SLOTS];
 
     private final int pLuma, pDiff, pSearch, pMedian, pMask, pSelect, pVisibility, pWarp;
 
@@ -75,17 +77,19 @@ final class SIFG {
             clear(hud[set]);
         }
         selectedRaw = Gl.target(lw[finest], lh[finest], GLES30.GL_RGBA16F, GLES30.GL_NEAREST, 1);
-        selected = Gl.target(lw[finest], lh[finest], GLES30.GL_RGBA16F, GLES30.GL_NEAREST, 1);
+        for (int set = 0; set < 2; set++) {
+            selected[set] = Gl.target(lw[finest], lh[finest], GLES30.GL_RGBA16F, GLES30.GL_NEAREST, 1);
+        }
         motion = Gl.target(lw[finest], lh[finest], GLES30.GL_RGBA16F, GLES30.GL_NEAREST, 1);
         diff = Gl.target((lw[1] + 7) / 8, (lh[1] + 7) / 8, GLES30.GL_RGBA8, GLES30.GL_NEAREST, 1);
         dummy = Gl.target(1, 1, GLES30.GL_RGBA16F, GLES30.GL_NEAREST, 1);
         clear(dummy);
 
-        int[] b = new int[1];
-        GLES30.glGenBuffers(1, b, 0);
-        pbo = b[0];
-        GLES30.glBindBuffer(GLES30.GL_PIXEL_PACK_BUFFER, pbo);
-        GLES30.glBufferData(GLES30.GL_PIXEL_PACK_BUFFER, diff.w * diff.h * 4, null, GLES30.GL_STREAM_READ);
+        GLES30.glGenBuffers(SLOTS, pbo, 0);
+        for (int id : pbo) {
+            GLES30.glBindBuffer(GLES30.GL_PIXEL_PACK_BUFFER, id);
+            GLES30.glBufferData(GLES30.GL_PIXEL_PACK_BUFFER, diff.w * diff.h * 4, null, GLES30.GL_STREAM_READ);
+        }
         GLES30.glBindBuffer(GLES30.GL_PIXEL_PACK_BUFFER, 0);
     }
 
@@ -115,9 +119,10 @@ final class SIFG {
 
     /**
      * Muchos juegos a 30 fps entregan cada imagen dos veces. Interpolar entre copias da saltos,
-     * así que hay que reconocerlas. Espera a la GPU 4 ms como mucho; si no llega, asume que es nuevo.
+     * así que hay que reconocerlas. Acá solo se lanza la comparación; el resultado se lee después
+     * con {@link #pollDiff}, sin frenar nunca al hilo que presenta.
      */
-    boolean isDuplicate(int slot, int reference) {
+    void beginDiff(int slot, int reference) {
         GLES30.glUseProgram(pDiff);
         Gl.pass(diff);
         Gl.texture(0, luma[slot][1].tex);
@@ -125,29 +130,36 @@ final class SIFG {
         Gl.f2(pDiff, "uSize", lw[1], lh[1]);
         Gl.draw();
 
-        int bytes = diff.w * diff.h * 4;
-        GLES30.glBindBuffer(GLES30.GL_PIXEL_PACK_BUFFER, pbo);
+        GLES30.glBindBuffer(GLES30.GL_PIXEL_PACK_BUFFER, pbo[slot]);
         GLES30.glReadPixels(0, 0, diff.w, diff.h, GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, 0);
-        long fence = GLES30.glFenceSync(GLES30.GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
-        int state = GLES30.glClientWaitSync(fence, GLES30.GL_SYNC_FLUSH_COMMANDS_BIT, 4_000_000L);
-        GLES30.glDeleteSync(fence);
+        GLES30.glBindBuffer(GLES30.GL_PIXEL_PACK_BUFFER, 0);
+        if (fence[slot] != 0) GLES30.glDeleteSync(fence[slot]);
+        fence[slot] = GLES30.glFenceSync(GLES30.GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+        GLES30.glFlush();
+    }
+
+    /** Resultado de {@link #beginDiff}: -1 la GPU no terminó, 0 imagen nueva, 1 repetida. */
+    int pollDiff(int slot) {
+        int state = GLES30.glClientWaitSync(fence[slot], GLES30.GL_SYNC_FLUSH_COMMANDS_BIT, 0);
+        if (state == GLES30.GL_TIMEOUT_EXPIRED) return -1;
+        if (state == GLES30.GL_WAIT_FAILED) return 0;
+        int bytes = diff.w * diff.h * 4;
         boolean same = false;
-        if (state == GLES30.GL_ALREADY_SIGNALED || state == GLES30.GL_CONDITION_SATISFIED) {
-            ByteBuffer data = (ByteBuffer) GLES30.glMapBufferRange(
-                    GLES30.GL_PIXEL_PACK_BUFFER, 0, bytes, GLES30.GL_MAP_READ_BIT);
-            if (data != null) {
-                same = true;
-                for (int i = 0; i < bytes; i += 4) {
-                    if ((data.get(i) & 0xFF) > 1) {
-                        same = false;
-                        break;
-                    }
+        GLES30.glBindBuffer(GLES30.GL_PIXEL_PACK_BUFFER, pbo[slot]);
+        ByteBuffer data = (ByteBuffer) GLES30.glMapBufferRange(
+                GLES30.GL_PIXEL_PACK_BUFFER, 0, bytes, GLES30.GL_MAP_READ_BIT);
+        if (data != null) {
+            same = true;
+            for (int i = 0; i < bytes; i += 4) {
+                if ((data.get(i) & 0xFF) > 1) {
+                    same = false;
+                    break;
                 }
-                GLES30.glUnmapBuffer(GLES30.GL_PIXEL_PACK_BUFFER);
             }
+            GLES30.glUnmapBuffer(GLES30.GL_PIXEL_PACK_BUFFER);
         }
         GLES30.glBindBuffer(GLES30.GL_PIXEL_PACK_BUFFER, 0);
-        return same;
+        return same ? 1 : 0;
     }
 
     /** Movimiento entre dos frames. Las pirámides de ambos ya tienen que estar hechas. */
@@ -206,7 +218,7 @@ final class SIFG {
         Gl.draw();
 
         GLES30.glUseProgram(pMedian);
-        Gl.pass(selected);
+        Gl.pass(selected[next]);
         Gl.texture(0, selectedRaw.tex);
         Gl.draw();
 
@@ -222,16 +234,19 @@ final class SIFG {
     }
 
     /**
-     * Dibuja en {@code fbo} el instante {@code t} (0 = anterior, 1 = actual) del último par estimado.
+     * Dibuja en {@code fbo} el instante {@code t} (0 = anterior, 1 = actual) del último par estimado,
+     * o del anterior a ese si {@code older} (así el par siguiente se puede estimar por adelantado).
      * Las imágenes pueden tener cualquier resolución.
      */
-    void interpolate(float t, int prevImage, int curImage, int fbo, int w, int h) {
+    void interpolate(float t, int prevImage, int curImage, int fbo, int w, int h, boolean older) {
+        int set = older ? 1 - fieldSet : fieldSet;
+        Gl.Target mask = hud[older ? 1 - hudSet : hudSet];
         GLES30.glUseProgram(pVisibility);
         Gl.pass(motion);
-        Gl.texture(0, selected.tex);
-        Gl.texture(1, field[fieldSet][0].tex);
-        Gl.texture(2, field[fieldSet][1].tex);
-        Gl.texture(3, hud[hudSet].tex);
+        Gl.texture(0, selected[set].tex);
+        Gl.texture(1, field[set][0].tex);
+        Gl.texture(2, field[set][1].tex);
+        Gl.texture(3, mask.tex);
         Gl.f2(pVisibility, "uSize", lw[finest], lh[finest]);
         Gl.f2(pVisibility, "uSrc", srcW, srcH);
         Gl.f2(pVisibility, "uFieldMap", lw[finest] / (gw[finest] * 4f), lh[finest] / (gh[finest] * 4f));
@@ -244,7 +259,7 @@ final class SIFG {
         Gl.texture(0, prevImage);
         Gl.texture(1, curImage);
         Gl.texture(2, motion.tex);
-        Gl.texture(3, hud[hudSet].tex);
+        Gl.texture(3, mask.tex);
         Gl.f2(pWarp, "uOut", w, h);
         Gl.f2(pWarp, "uSrc", srcW, srcH);
         Gl.f1(pWarp, "uT", t);

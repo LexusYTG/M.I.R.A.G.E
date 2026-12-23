@@ -25,8 +25,13 @@ import java.util.concurrent.TimeUnit;
 
 /**
  * Pipeline: pantalla virtual (SurfaceTexture OES) -> textura baja -> [EASU] -> [RCAS] -> pantalla,
- * con fotogramas intermedios opcionales (ver SIFG). Usa un hilo EGL propio para que cada imagen
- * salga en el vsync que le toca.
+ * con fotogramas intermedios opcionales (ver SIFG; el ritmo lo decide Pacer). Usa un hilo EGL propio.
+ *
+ * Para que presentar no sea nunca el cuello de botella:
+ * - no se espera a la GPU: comparaciones e imágenes en vuelo se consultan sin bloquear;
+ * - FSR se hace una vez por frame del juego, así cada imagen presentada cuesta una sola pasada;
+ * - como mucho una imagen por vsync y dos en vuelo: si la GPU no llega, se saltea, no se encola.
+ *
  * EASU y RCAS son los shaders oficiales de AMD FidelityFX FSR 1 (MIT), tomados de
  * assets/ffx_a.h y assets/ffx_fsr1.h sin modificar. Requiere OpenGL ES 3.1+ (textureGather).
  */
@@ -42,18 +47,16 @@ final class ScalerRenderer implements SurfaceTexture.OnFrameAvailableListener, C
     static final int MODE_BILINEAR = 0, MODE_EASU = 1, MODE_EASU_RCAS = 2;
 
     private static final String TAG = "MIRAGE";
-    /** Un hueco mayor entre frames es una pausa: no se interpola a través de él. */
-    private static final long PAUSE_NS = 150_000_000L;
     private static final long STATS_NS = 500_000_000L;
+    /** Si la GPU no contesta en este tiempo, se deja de esperar esa respuesta. */
+    private static final long GIVE_UP_NS = 100_000_000L;
+    private static final int SLOTS = SIFG.SLOTS;
 
     private final AssetManager assets;
     private final int srcW, srcH;
     private final float sharpStops;
-    private final int maxMult; // 1 = sin generación
-    private final boolean highQuality, showStats;
-    private final boolean fixedRate; // x2 siempre, sin adaptarse al panel
-    private boolean midShown;
-    private long midAt;
+    private final boolean generate, highQuality, showStats;
+    private final int targetFps; // 0 = adaptativo
     private final Callback cb;
     private final HandlerThread thread = new HandlerThread("gamescaler-gl", Process.THREAD_PRIORITY_DISPLAY);
     private Handler handler;
@@ -61,6 +64,7 @@ final class ScalerRenderer implements SurfaceTexture.OnFrameAvailableListener, C
     private final float[] stm = new float[16];
     private int mode;
     private SIFG fg;
+    private final Pacer pacer;
 
     private EGLDisplay display = EGL14.EGL_NO_DISPLAY;
     private EGLConfig config;
@@ -69,41 +73,53 @@ final class ScalerRenderer implements SurfaceTexture.OnFrameAvailableListener, C
 
     private SurfaceTexture st;
     private Surface input;
-    private int oesTex, pCopy, pBlit, pEasu, pRcas;
-    private final Gl.Target[] low = new Gl.Target[SIFG.SLOTS], up = new Gl.Target[SIFG.SLOTS];
-    private Gl.Target generated;
+    private int oesTex, pCopy, pBlit, pEasu, pRcas, uSt;
+    private final Gl.Target[] low = new Gl.Target[SLOTS];  // copia del juego, a resolución de origen
+    private final Gl.Target[] full = new Gl.Target[SLOTS]; // ya filtrada, a resolución de pantalla
+    private Gl.Target easuOut;                             // paso previo a RCAS
     private int outW, outH;
 
-    private int prevSlot = 0, curSlot = 1, spareSlot = 2;
-    private int frames; // frames reales seguidos disponibles
+    // Frames del juego
     private int pending;
-    private long arrival, lastUnique;
+    private long arrival;
+    private boolean hasImage;
+    private final boolean[] ready = new boolean[SLOTS];    // full[i] está al día
+    private final boolean[] checking = new boolean[SLOTS]; // esperando saber si es repetido
+    private final boolean[] compared = new boolean[SLOTS];
+    private final long[] stamp = new long[SLOTS], asked = new long[SLOTS];
+    private final int[] checks = new int[SLOTS];           // slots en comparación, en orden
+    private int nChecks;
+    private int ref = -1;     // último frame copiado: contra él se compara el siguiente
+    private int waiting = -1; // frame a mostrar directo en cuanto la GPU pueda
+    private long estSeq, prevSeq; // pares cuyo movimiento tiene SIFG (número del frame final)
+    private double shown = -1;
 
-    // Ritmo de presentación (todo en ns, reloj monotónico)
+    // Presentación
     private Choreographer choreographer;
     private boolean ticking, released;
-    private long vsync, lastVsync, period, pairStart;
-    private final long[] intervals = new long[7], vsyncs = new long[9];
-    private int nIntervals, nVsyncs;
-    private int mult = 1;
-    private double shown = -1;
+    private long vsync, lastVsync;
+    private final long[] vsyncs = new long[9], vsyncSort = new long[9];
+    private int nVsyncs;
+    private final long[] flight = new long[2], flightAt = new long[2]; // imágenes que la GPU no terminó
+    private int nextFlight;
 
     private long statsStart;
     private int realCount, outCount;
 
-    ScalerRenderer(AssetManager assets, int srcW, int srcH, int mode, float sharpStops, int maxMult,
-                   boolean highQuality, boolean showStats, boolean fixedRate, float hz, Callback cb) {
-        this.fixedRate = fixedRate;
+    ScalerRenderer(AssetManager assets, int srcW, int srcH, int mode, float sharpStops, boolean generate,
+                   int targetFps, int maxMult, boolean highQuality, boolean showStats, float hz, Callback cb) {
         this.assets = assets;
         this.srcW = srcW;
         this.srcH = srcH;
         this.mode = mode;
         this.sharpStops = sharpStops;
-        this.maxMult = maxMult;
+        this.generate = generate;
+        this.targetFps = targetFps;
         this.highQuality = highQuality;
         this.showStats = showStats;
         this.vsync = (long) (1e9 / hz);
         this.cb = cb;
+        pacer = new Pacer(SLOTS, targetFps, maxMult);
     }
 
     // ---------------------------------------------------------------- llamadas desde la UI
@@ -199,6 +215,7 @@ final class ScalerRenderer implements SurfaceTexture.OnFrameAvailableListener, C
         GLES30.glDisable(GLES30.GL_BLEND);
         pCopy = Gl.program(FS_COPY);
         pBlit = Gl.program(FS_BLIT);
+        uSt = GLES30.glGetUniformLocation(pCopy, "uSt");
         try {
             if (mode >= MODE_EASU) pEasu = Gl.program(easuSource());
             if (mode == MODE_EASU_RCAS) pRcas = Gl.program(rcasSource());
@@ -206,6 +223,12 @@ final class ScalerRenderer implements SurfaceTexture.OnFrameAvailableListener, C
             Log.e(TAG, "FSR falló", e);
             mode = MODE_BILINEAR; // sigue andando sin FSR y muestra el motivo
             cb.onFilterError(e.toString());
+        }
+        if (mode == MODE_EASU_RCAS) {
+            // Igual que FsrRcasCon: el shader de 32 bits solo usa el primer valor.
+            GLES30.glUseProgram(pRcas);
+            GLES30.glUniform4ui(GLES30.glGetUniformLocation(pRcas, "uCon"),
+                    Float.floatToRawIntBits((float) Math.pow(2, -sharpStops)), 0, 0, 0);
         }
 
         int[] t = new int[1];
@@ -217,10 +240,10 @@ final class ScalerRenderer implements SurfaceTexture.OnFrameAvailableListener, C
         GLES30.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES30.GL_TEXTURE_WRAP_S, GLES30.GL_CLAMP_TO_EDGE);
         GLES30.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_CLAMP_TO_EDGE);
 
-        for (int i = 0; i < low.length; i++) {
+        for (int i = 0; i < SLOTS; i++) {
             low[i] = Gl.target(srcW, srcH, GLES30.GL_RGBA8, GLES30.GL_LINEAR, 1);
         }
-        if (maxMult > 1) {
+        if (generate) {
             try {
                 fg = new SIFG(srcW, srcH, highQuality);
             } catch (RuntimeException e) {
@@ -252,13 +275,15 @@ final class ScalerRenderer implements SurfaceTexture.OnFrameAvailableListener, C
         }
         window = s;
         makeCurrent(window);
+        // Modo buzón: eglSwapBuffers no se frena esperando lugar en la cola y gana la imagen más nueva
+        EGL14.eglSwapInterval(display, 0);
         resize(w, h);
-        pairStart = 0;
+        forget();
+        lastVsync = 0;
         tick(); // empieza a medir el vsync real
-        if (frames > 0) {
-            upscale(curSlot);
-            if (fg != null && frames > 1) upscale(prevSlot);
-            showReal(curSlot);
+        if (hasImage) {
+            copy(low[0]);
+            showDirect(0);
         }
     }
 
@@ -272,21 +297,34 @@ final class ScalerRenderer implements SurfaceTexture.OnFrameAvailableListener, C
     private void resize(int w, int h) {
         outW = w;
         outH = h;
-        for (int i = 0; i < up.length; i++) {
-            if (up[i] != null) up[i].delete();
-            up[i] = null;
+        for (int i = 0; i < SLOTS; i++) {
+            if (full[i] != null) full[i].delete();
+            full[i] = null;
         }
-        if (generated != null) generated.delete();
-        generated = null;
-        boolean keepUpscaled = mode == MODE_EASU_RCAS || (mode == MODE_EASU && fg != null);
-        if (!keepUpscaled) return;
-        for (int i = 0; i < up.length; i++) {
-            // Sin generación solo se usa curSlot
-            if (fg != null || i == curSlot) up[i] = Gl.target(w, h, GLES30.GL_RGBA8, GLES30.GL_LINEAR, 1);
-        }
-        if (fg != null && mode == MODE_EASU_RCAS) {
-            generated = Gl.target(w, h, GLES30.GL_RGBA8, GLES30.GL_LINEAR, 1);
-        }
+        if (easuOut != null) easuOut.delete();
+        easuOut = null;
+        if (mode == MODE_BILINEAR) return;
+        GLES30.glUseProgram(pEasu);
+        setEasuUniforms(); // solo cambian con el tamaño
+        if (mode == MODE_EASU_RCAS) easuOut = Gl.target(w, h, GLES30.GL_RGBA8, GLES30.GL_LINEAR, 1);
+        if (fg == null) return; // sin generación todo va directo a la pantalla
+        for (int i = 0; i < SLOTS; i++) full[i] = Gl.target(w, h, GLES30.GL_RGBA8, GLES30.GL_LINEAR, 1);
+    }
+
+    /** Olvida los frames guardados: cambió la superficie o el juego dibuja sin que se vea. */
+    private void forget() {
+        pacer.clear();
+        nChecks = 0;
+        Arrays.fill(checking, false);
+        Arrays.fill(ready, false);
+        ref = waiting = -1;
+        shown = -1;
+        resetMotion();
+    }
+
+    private void resetMotion() {
+        estSeq = prevSeq = 0;
+        if (fg != null) fg.reset();
     }
 
     // ---------------------------------------------------------------- frames del juego
@@ -303,103 +341,85 @@ final class ScalerRenderer implements SurfaceTexture.OnFrameAvailableListener, C
         int n = pending;
         pending = 0;
         if (released || n == 0) return;
-        for (int i = 0; i < n; i++) st.updateTexImage();
+        for (int i = 0; i < n; i++) st.updateTexImage(); // siempre se consume: al juego no se lo frena
         st.getTransformMatrix(stm);
+        hasImage = true;
+        if (window == EGL14.EGL_NO_SURFACE) {
+            forget();
+            return;
+        }
 
-        boolean visible = window != EGL14.EGL_NO_SURFACE;
-        if (fg == null || !visible) { // camino directo, sin agregar latencia
-            copy(curSlot);
-            frames = 1;
-            pairStart = 0;
-            lastUnique = visible ? arrival : 0;
-            if (fg != null) fg.reset();
-            if (visible) {
-                realCount++;
-                upscale(curSlot);
-                showReal(curSlot);
-                report();
+        if (fg == null) { // camino directo, sin agregar latencia
+            realCount++;
+            if (mode != MODE_BILINEAR) copy(low[0]);
+            if (gpuFree()) showDirect(0);
+            else waiting = 0;
+        } else {
+            int slot = freeSlot();
+            if (slot >= 0) {
+                copy(low[slot]);
+                ready[slot] = false;
+                fg.pyramid(slot, low[slot].tex);
+                compared[slot] = ref >= 0;
+                if (compared[slot]) fg.beginDiff(slot, ref);
+                stamp[slot] = producedAt(arrival);
+                asked[slot] = arrival;
+                checking[slot] = true;
+                checks[nChecks++] = slot;
+                ref = slot;
+                if (!pacer.interpolating()) { // sin generar no hace falta esperar la comparación
+                    if (gpuFree()) showDirect(slot);
+                    else waiting = slot;
+                }
             }
-            return;
-        }
-
-        int slot = spareSlot;
-        copy(slot);
-        fg.pyramid(slot, low[slot].tex);
-        if (frames > 0 && lastUnique != 0 && fg.isDuplicate(slot, curSlot)) { // el juego repitió la imagen
-            report();
-            return;
-        }
-
-        long gap = arrival - lastUnique;
-        lastUnique = arrival;
-        realCount++;
-        if (frames == 0 || gap > PAUSE_NS) {
-            frames = 0;
-            nIntervals = 0;
-            pairStart = 0;
-            fg.reset();
-        } else {
-            intervals[nIntervals++ % intervals.length] = gap;
-        }
-        updateRate();
-        if (mult >= 2 && frames > 0) {
-            fg.estimate(curSlot, slot, low[curSlot].tex, low[slot].tex);
-        } else {
-            fg.reset();
-        }
-        upscale(slot);
-
-        int old = prevSlot;
-        prevSlot = curSlot;
-        curSlot = slot;
-        spareSlot = old;
-        frames = Math.min(frames + 1, 1000);
-        shown = -1;
-        midShown = false;
-
-        tick();
-        if (mult >= 2 && frames >= 2) {
-            schedule();
-        } else {
-            pairStart = 0;
-            showReal(curSlot);
         }
         report();
+        tick();
     }
 
-    /** Período del juego (mediana, para ignorar tirones) y cuántas imágenes entran en cada uno. */
-    private void updateRate() {
-        int n = Math.min(nIntervals, intervals.length);
-        mult = 1;
-        if (n < 2) return;
-        long[] sorted = Arrays.copyOf(intervals, n);
-        Arrays.sort(sorted);
-        period = sorted[n / 2];
-        if (fixedRate) {
-            mult = maxMult;
-            return;
+    /** Cuándo produjo el juego el frame (hora del buffer); si no es creíble, cuándo llegó. */
+    private long producedAt(long arrived) {
+        long t = st.getTimestamp();
+        long age = arrived - t;
+        return t > 0 && age > -5_000_000L && age < Pacer.PAUSE_NS ? t : arrived;
+    }
+
+    /** Un slot que no esté en uso; si no queda ninguno, se descarta el frame más viejo. */
+    private int freeSlot() {
+        for (int i = 0; i < SLOTS; i++) {
+            if (i != ref && !checking[i] && !pacer.holds(i)) return i;
         }
-        mult = (int) Math.max(1, Math.min(maxMult, Math.floor(period / (double) vsync + 0.35)));
+        if (pacer.size() < 2) return -1;
+        pacer.dropOldest();
+        return freeSlot();
+    }
+
+    /**
+     * Muchos juegos entregan cada imagen dos veces. Acá se leen, sin esperar, las comparaciones que
+     * ya terminaron, y los frames distintos pasan al Pacer.
+     */
+    private void resolveChecks() {
+        while (nChecks > 0) {
+            int slot = checks[0];
+            int same = compared[slot] ? fg.pollDiff(slot) : 0;
+            if (same < 0 && System.nanoTime() - asked[slot] < GIVE_UP_NS) return;
+            System.arraycopy(checks, 1, checks, 0, --nChecks);
+            checking[slot] = false;
+            if (same == 1) {
+                if (ref == slot) ref = pacer.newestSlot();
+                continue;
+            }
+            realCount++;
+            boolean was = pacer.interpolating();
+            pacer.push(slot, stamp[slot], vsync);
+            if (was == pacer.interpolating()) continue;
+            resetMotion();
+            shown = -1;
+            waiting = was ? slot : -1; // al dejar de generar hay que mostrar el más nuevo
+        }
     }
 
     // ---------------------------------------------------------------- ritmo
-
-    /**
-     * Fija cuándo empieza el par actual: el primer intermedio sale en el próximo vsync y el frame
-     * real queda (mult-1)/mult de período después. Se corrige de a poco para absorber el jitter.
-     */
-    private void schedule() {
-        long next = lastVsync == 0 ? arrival
-                : lastVsync + (Math.floorDiv(arrival - lastVsync, vsync) + 1) * vsync;
-        long target = next - period / mult;
-        if (pairStart == 0) {
-            pairStart = target;
-            return;
-        }
-        long predicted = pairStart + period;
-        long error = target - predicted;
-        pairStart = Math.abs(error) > period / 2 ? target : predicted + error / 4;
-    }
 
     private void tick() {
         if (ticking || released) return;
@@ -411,96 +431,136 @@ final class ScalerRenderer implements SurfaceTexture.OnFrameAvailableListener, C
         if (delta < 3_000_000L || delta > 40_000_000L) return;
         vsyncs[nVsyncs++ % vsyncs.length] = delta;
         if (nVsyncs < vsyncs.length) return;
-        long[] sorted = vsyncs.clone();
-        Arrays.sort(sorted);
-        vsync = sorted[1]; // los callbacks salteados dan múltiplos: vale de los más cortos
+        System.arraycopy(vsyncs, 0, vsyncSort, 0, vsyncs.length);
+        Arrays.sort(vsyncSort);
+        vsync = vsyncSort[1]; // los callbacks salteados dan múltiplos: vale de los más cortos
     }
 
     @Override
     public void doFrame(long frameTime) {
         ticking = false;
         if (released || window == EGL14.EGL_NO_SURFACE) return;
-        measureVsync(frameTime - lastVsync);
+        long delta = vsync;
+        if (lastVsync != 0) {
+            measureVsync(frameTime - lastVsync);
+            delta = Math.min(frameTime - lastVsync, Pacer.PAUSE_NS);
+        }
         lastVsync = frameTime;
-        // Se sigue midiendo el panel mientras el juego dibuje, se esté generando o no
-        if (nVsyncs < vsyncs.length || System.nanoTime() - lastUnique < PAUSE_NS) tick();
-        if (fg == null || mult < 2 || frames < 2 || pairStart == 0) return;
 
-        if (fixedRate) {
-            // Por orden y no por fase: primero el intermedio, medio período después el real.
-            // Así el jitter nunca saltea el fotograma generado.
-            if (!midShown) {
-                showGenerated(0.5f);
-                midShown = true;
-                midAt = frameTime;
-                tick();
-            } else if (shown < 1) {
-                if (frameTime - midAt >= period / 2 - vsync * 7 / 10) {
-                    showReal(curSlot);
-                    shown = 1;
-                } else {
-                    tick();
-                }
+        if (fg != null) resolveChecks();
+        if (fg != null && pacer.interpolating()) {
+            if (pacer.advance(frameTime, delta, vsync) && gpuFree()) {
+                present();
+                pacer.presented(vsync);
             }
-            return;
+            prepareAhead();
+        } else if (waiting >= 0 && gpuFree()) {
+            showDirect(waiting);
         }
+        report();
 
-        // Fase dentro del par: 0 = frame anterior, 1 = frame actual
-        double t = (frameTime - pairStart) / (double) period;
-        double ratio = period / (double) vsync;
-        if (mult < Math.round(ratio) || Math.abs(ratio - Math.round(ratio)) < 0.2) {
-            // Pasos parejos de 1/mult, cada uno durante la misma cantidad de vsyncs
-            long hold = Math.max(1, Math.round(ratio / mult));
-            t = Math.floor(t * mult + 0.5 / hold) / mult;
-        }
-        if (t > 0.9) t = 1;
-        else if (t < 0.1) t = 0;
+        // Se sigue mientras quede algo por hacer o el juego esté dibujando
+        boolean unfinished = nChecks > 0 || waiting >= 0
+                || (pacer.interpolating() && (pacer.size() > 1 || shown != pacer.seq(0)));
+        if (unfinished || nVsyncs < vsyncs.length || System.nanoTime() - arrival < Pacer.PAUSE_NS) tick();
+    }
 
-        if (t != shown) {
-            if (t >= 1) showReal(curSlot);
-            else if (t <= 0) showReal(prevSlot);
-            else showGenerated((float) t);
-            shown = t;
+    /** Dibuja lo que marca el reloj: un frame real o uno generado entre los dos más viejos. */
+    private void present() {
+        float t = pacer.phase();
+        double what = (double) pacer.seq(0) + t; // en float se perdería precisión
+        if (what == shown) return; // ya está en pantalla
+        shown = what;
+        if (t <= 0) showReal(pacer.slot(0));
+        else if (t >= 1) showReal(pacer.slot(1));
+        else showGenerated(t);
+    }
+
+    /** Adelanta, un paso por vsync y después de presentar, el trabajo de lo que viene. */
+    private void prepareAhead() {
+        int n = pacer.size();
+        for (int i = 0; i < n; i++) {
+            int slot = pacer.slot(i);
+            if (full[slot] != null && !ready[slot]) {
+                prepare(slot);
+                return;
+            }
         }
-        if (t < 1) tick();
+        if (n < 2) return;
+        long current = pacer.seq(1);
+        if (current != estSeq && current != prevSeq) motion(pacer.slot(0), pacer.slot(1), current);
+        else if (n > 2 && current == estSeq) motion(pacer.slot(1), pacer.slot(2), pacer.seq(2));
+    }
+
+    /** Calcula, si falta, el movimiento del par que termina en seq. True si quedó en el juego anterior. */
+    private boolean motion(int a, int b, long seq) {
+        if (seq == estSeq) return false;
+        if (seq == prevSeq) return true;
+        fg.estimate(a, b, low[a].tex, low[b].tex);
+        prevSeq = estSeq;
+        estSeq = seq;
+        return false;
     }
 
     // ---------------------------------------------------------------- dibujo
 
-    private void copy(int slot) {
-        Gl.pass(low[slot]);
+    private void drawGame(int fbo, int w, int h) {
+        Gl.pass(fbo, w, h);
         GLES30.glUseProgram(pCopy);
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0);
         GLES30.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTex);
-        GLES30.glUniformMatrix4fv(GLES30.glGetUniformLocation(pCopy, "uSt"), 1, false, stm, 0);
+        GLES30.glUniformMatrix4fv(uSt, 1, false, stm, 0);
         Gl.draw();
     }
 
-    /** EASU una sola vez por frame real; los intermedios se arman a partir de estas imágenes. */
-    private void upscale(int slot) {
-        if (up[slot] != null) easu(low[slot].tex, up[slot].fbo);
+    private void copy(Gl.Target t) {
+        drawGame(t.fbo, t.w, t.h);
+    }
+
+    /** FSR del frame a tamaño de pantalla, una sola vez: reales e intermedios salen de ahí. */
+    private void prepare(int slot) {
+        if (full[slot] == null || ready[slot]) return;
+        if (mode == MODE_EASU_RCAS) {
+            easu(low[slot].tex, easuOut.fbo);
+            rcas(easuOut.tex, full[slot].fbo);
+        } else {
+            easu(low[slot].tex, full[slot].fbo);
+        }
+        ready[slot] = true;
     }
 
     private int image(int slot) {
-        return up[slot] != null ? up[slot].tex : low[slot].tex;
+        return full[slot] != null ? full[slot].tex : low[slot].tex;
+    }
+
+    /** El frame actual derecho a la pantalla con los filtros elegidos, sin guardar el resultado. */
+    private void showDirect(int slot) {
+        if (mode == MODE_EASU_RCAS) {
+            easu(low[slot].tex, easuOut.fbo);
+            rcas(easuOut.tex, 0);
+        } else if (mode == MODE_EASU) {
+            easu(low[slot].tex, 0);
+        } else if (fg == null) {
+            drawGame(0, outW, outH); // sin filtros ni generación: una sola pasada
+        } else {
+            blit(low[slot].tex);
+        }
+        swap();
+        waiting = -1;
     }
 
     private void showReal(int slot) {
-        if (window == EGL14.EGL_NO_SURFACE) return;
-        if (mode == MODE_EASU_RCAS) rcas(image(slot));
-        else if (mode == MODE_EASU && up[slot] == null) easu(low[slot].tex, 0);
-        else blit(image(slot));
+        prepare(slot);
+        blit(image(slot));
         swap();
     }
 
     private void showGenerated(float t) {
-        if (mode == MODE_EASU_RCAS) {
-            // El mismo afilado que los reales, para que no parpadee la nitidez
-            fg.interpolate(t, image(prevSlot), image(curSlot), generated.fbo, outW, outH);
-            rcas(generated.tex);
-        } else {
-            fg.interpolate(t, image(prevSlot), image(curSlot), 0, outW, outH);
-        }
+        int a = pacer.slot(0), b = pacer.slot(1);
+        prepare(a);
+        prepare(b);
+        boolean older = motion(a, b, pacer.seq(1));
+        fg.interpolate(t, image(a), image(b), 0, outW, outH, older);
         swap();
     }
 
@@ -515,21 +575,28 @@ final class ScalerRenderer implements SurfaceTexture.OnFrameAvailableListener, C
         Gl.pass(fbo, outW, outH);
         GLES30.glUseProgram(pEasu);
         Gl.texture(0, tex);
-        setEasuUniforms();
         Gl.draw();
     }
 
-    private void rcas(int tex) {
-        Gl.pass(0, outW, outH);
+    private void rcas(int tex, int fbo) {
+        Gl.pass(fbo, outW, outH);
         GLES30.glUseProgram(pRcas);
         Gl.texture(0, tex);
-        // Igual que FsrRcasCon: el shader de 32 bits solo usa el primer valor.
-        GLES30.glUniform4ui(GLES30.glGetUniformLocation(pRcas, "uCon"),
-                Float.floatToRawIntBits((float) Math.pow(2, -sharpStops)), 0, 0, 0);
         Gl.draw();
+    }
+
+    /** false si la GPU todavía no terminó las dos imágenes anteriores: mejor saltear que encolar. */
+    private boolean gpuFree() {
+        long fence = flight[nextFlight];
+        return fence == 0 || System.nanoTime() - flightAt[nextFlight] > GIVE_UP_NS
+                || GLES30.glClientWaitSync(fence, GLES30.GL_SYNC_FLUSH_COMMANDS_BIT, 0) != GLES30.GL_TIMEOUT_EXPIRED;
     }
 
     private void swap() {
+        if (flight[nextFlight] != 0) GLES30.glDeleteSync(flight[nextFlight]);
+        flight[nextFlight] = GLES30.glFenceSync(GLES30.GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+        flightAt[nextFlight] = System.nanoTime();
+        nextFlight ^= 1;
         EGL14.eglSwapBuffers(display, window);
         outCount++;
     }
@@ -542,11 +609,10 @@ final class ScalerRenderer implements SurfaceTexture.OnFrameAvailableListener, C
         if (statsStart != 0 && seconds < 5) {
             String text = String.format(Locale.US, Idioma.t("juego %.0f → salida %.0f fps · panel %.0f Hz"),
                     realCount / seconds, outCount / seconds, 1e9 / vsync);
-            if (fg != null) text += mult > 1 ? " · x" + mult : Idioma.t(" · sin generar");
-            if (fg != null && fixedRate) {
-                text += " fijo";
-                // El panel no puede mostrar más imágenes que sus Hz
-                if (realCount / seconds * mult > 1e9 / vsync * 1.05) text += Idioma.t(" (el panel no alcanza: limitá los FPS)");
+            if (fg != null) {
+                if (targetFps > 0) text += String.format(Locale.US, Idioma.t(" · objetivo %d"), targetFps);
+                if (!pacer.interpolating()) text += Idioma.t(" · sin generar");
+                else if (targetFps == 0) text += " · x" + pacer.mult();
             }
             cb.onStats(text);
         }

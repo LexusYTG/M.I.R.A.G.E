@@ -46,6 +46,7 @@ public class ViewerActivity extends Activity implements ScalerRenderer.Callback,
     private float scale;
     private String pkg, comp;
     private long lastBack;
+    private Display.Mode outMode;
 
     private final ServiceConnection conn = new ServiceConnection() {
         @Override
@@ -83,9 +84,11 @@ public class ViewerActivity extends Activity implements ScalerRenderer.Callback,
         srcH = even(fullH * scale);
 
         boolean showStats = getIntent().getBooleanExtra("fps", false);
+        int target = getIntent().getIntExtra("target", 0); // 0 = adaptativo
+        outMode = pickMode(target);
         renderer = new ScalerRenderer(getAssets(), srcW, srcH, mode, 0.25f,
-                getIntent().getIntExtra("fgm", 1), getIntent().getBooleanExtra("fgq", false),
-                showStats, getIntent().getBooleanExtra("fix", false), maxHz(), this);
+                getIntent().getBooleanExtra("gen", false), target, getIntent().getIntExtra("mult", 4),
+                getIntent().getBooleanExtra("fgq", false), showStats, outMode.getRefreshRate(), this);
         SurfaceView screen = new SurfaceView(this);
         screen.getHolder().addCallback(this);
         screen.setOnTouchListener(this::onTouch);
@@ -115,8 +118,8 @@ public class ViewerActivity extends Activity implements ScalerRenderer.Callback,
         getWindow().setDecorFitsSystemWindows(false);
         WindowManager.LayoutParams lp = getWindow().getAttributes();
         lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
-        lp.preferredRefreshRate = maxHz();
-        lp.preferredDisplayModeId = fastestMode().getModeId();
+        lp.preferredRefreshRate = outMode.getRefreshRate();
+        lp.preferredDisplayModeId = outMode.getModeId();
         getWindow().setAttributes(lp);
         WindowInsetsController c = getWindow().getInsetsController();
         if (c != null) {
@@ -131,22 +134,26 @@ public class ViewerActivity extends Activity implements ScalerRenderer.Callback,
         Shizuku.bindUserService(args, conn);
     }
 
-    /** El modo de pantalla con más Hz a la resolución actual. */
-    private Display.Mode fastestMode() {
+    /**
+     * Modo de pantalla (a la resolución actual) para presentar. Con objetivo, el más rápido que sea
+     * múltiplo suyo, para repartir parejo (90 fps en 90 Hz, no en 120); si no, el más rápido.
+     */
+    private Display.Mode pickMode(int target) {
         Display d = getSystemService(DisplayManager.class).getDisplay(Display.DEFAULT_DISPLAY);
-        Display.Mode now = d.getMode(), best = now;
+        Display.Mode now = d.getMode(), fastest = now, exact = null;
         for (Display.Mode m : d.getSupportedModes()) {
-            if (m.getPhysicalWidth() == now.getPhysicalWidth()
-                    && m.getPhysicalHeight() == now.getPhysicalHeight()
-                    && m.getRefreshRate() > best.getRefreshRate()) {
-                best = m;
+            if (m.getPhysicalWidth() != now.getPhysicalWidth()
+                    || m.getPhysicalHeight() != now.getPhysicalHeight()) continue;
+            float hz = m.getRefreshRate();
+            if (hz > fastest.getRefreshRate()) fastest = m;
+            if (target <= 0) continue;
+            float times = hz / target;
+            if (times > 0.98f && Math.abs(times - Math.round(times)) < 0.03f
+                    && (exact == null || hz > exact.getRefreshRate())) {
+                exact = m;
             }
         }
-        return best;
-    }
-
-    private float maxHz() {
-        return fastestMode().getRefreshRate();
+        return exact != null ? exact : fastest;
     }
 
     private static int even(float v) {
@@ -173,7 +180,7 @@ public class ViewerActivity extends Activity implements ScalerRenderer.Callback,
 
     @Override
     public void surfaceCreated(SurfaceHolder holder) {
-        holder.getSurface().setFrameRate(maxHz(), Surface.FRAME_RATE_COMPATIBILITY_DEFAULT);
+        holder.getSurface().setFrameRate(outMode.getRefreshRate(), Surface.FRAME_RATE_COMPATIBILITY_DEFAULT);
     }
 
     @Override
