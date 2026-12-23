@@ -28,6 +28,11 @@ El resultado depende del juego y del dispositivo. Procesar la imagen
 también consume recursos y puede añadir algo de latencia o defectos
 visuales. Conviene probar las opciones y quedarse con las que mejor se vean.
 
+## Tecnologías
+
+- **SIFG** (Smooth Interpolation and Frame Generation): algoritmo propio de generación de fotogramas.
+- **AMD FidelityFX Super Resolution (FSR):** reescalado de imagen.
+
 ## Cómo se usa
 
 1. Instala la aplicación y ábrela.
