@@ -2,8 +2,9 @@
 
 **Mobile Image Refinement And Game Enhancement.**
 
-M.I.R.A.G.E es una aplicación para Android que busca mejorar cómo se ven y cómo se sienten
-los juegos, desde fuera del juego y sin modificarlo.
+M.I.R.A.G.E es una aplicación de reescalado y generación de fotogramas para juegos
+en Android. Amplía la imagen a pantalla completa y crea fotogramas intermedios para
+ganar fluidez, todo desde fuera del juego y sin modificarlo.
 
 ## Cómo se usa
 
