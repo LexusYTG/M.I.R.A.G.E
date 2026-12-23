@@ -1,0 +1,69 @@
+package com.lexus.m.i.r.a.g.e;
+
+import android.content.Context;
+import java.util.HashMap;
+import java.util.Map;
+
+/** Traducciones. La clave es el texto en español. Orden: es, en, pt, de, ru, zh, hi. */
+final class Idioma {
+    private static final String[] BANDERAS = {"🇪🇸", "🇬🇧", "🇧🇷", "🇩🇪", "🇷🇺", "🇨🇳", "🇮🇳"};
+    private static final Map<String, String[]> TEXTOS = new HashMap<>();
+    private static int actual;
+
+    private static void add(String... t) { TEXTOS.put(t[0], t); }
+
+    static {
+        add("Elegí un juego  ›", "Choose a game  ›", "Escolha um jogo  ›", "Spiel wählen  ›", "Выберите игру  ›", "选择游戏  ›", "गेम चुनें  ›");
+        add("Tocá para ver tus apps", "Tap to see your apps", "Toque para ver seus apps", "Tippen, um Apps zu sehen", "Нажмите, чтобы увидеть приложения", "点按查看应用", "अपने ऐप देखने के लिए टैप करें");
+        add("‹  Elegí un juego", "‹  Choose a game", "‹  Escolha um jogo", "‹  Spiel wählen", "‹  Выберите игру", "‹  选择游戏", "‹  गेम चुनें");
+        add("Iniciá Shizuku para continuar", "Start Shizuku to continue", "Inicie o Shizuku para continuar", "Starte Shizuku, um fortzufahren", "Запустите Shizuku, чтобы продолжить", "请启动 Shizuku 以继续", "जारी रखने के लिए Shizuku शुरू करें");
+        add("Shizuku listo", "Shizuku ready", "Shizuku pronto", "Shizuku bereit", "Shizuku готов", "Shizuku 已就绪", "Shizuku तैयार है");
+        add("Tocá para dar permiso", "Tap to grant permission", "Toque para dar permissão", "Tippen, um Zugriff zu erlauben", "Нажмите, чтобы дать разрешение", "点按授予权限", "अनुमति देने के लिए टैप करें");
+        add("JUEGO", "GAME", "JOGO", "SPIEL", "ИГРА", "游戏", "गेम");
+        add("REESCALADO", "UPSCALING", "REDIMENSIONAMENTO", "HOCHSKALIERUNG", "МАСШТАБИРОВАНИЕ", "画面放大", "अपस्केलिंग");
+        add("Apagado", "Off", "Desligado", "Aus", "Выкл.", "关闭", "बंद");
+        add("Activado", "On", "Ligado", "An", "Вкл.", "开启", "चालू");
+        add("FILTRO", "FILTER", "FILTRO", "FILTER", "ФИЛЬТР", "滤镜", "फ़िल्टर");
+        add("Bilineal", "Bilinear", "Bilinear", "Bilinear", "Билинейный", "双线性", "बाइलीनियर");
+        add("ORIENTACIÓN", "ORIENTATION", "ORIENTAÇÃO", "AUSRICHTUNG", "ОРИЕНТАЦИЯ", "屏幕方向", "ओरिएंटेशन");
+        add("Vertical", "Portrait", "Vertical", "Hochformat", "Портрет", "竖屏", "पोर्ट्रेट");
+        add("Horizontal", "Landscape", "Horizontal", "Querformat", "Альбом", "横屏", "लैंडस्केप");
+        add("GENERACIÓN DE FOTOGRAMAS", "FRAME GENERATION", "GERAÇÃO DE QUADROS", "BILDERZEUGUNG", "ГЕНЕРАЦИЯ КАДРОВ", "帧生成", "फ़्रेम जनरेशन");
+        add("Apagada", "Off", "Desligada", "Aus", "Выкл.", "关闭", "बंद");
+        add("Máxima", "Max", "Máxima", "Max.", "Макс.", "最大", "अधिकतम");
+        add("RITMO DEL x2", "x2 PACING", "RITMO DO x2", "x2-TAKTUNG", "РИТМ x2", "x2 节奏", "x2 की गति");
+        add("Adaptativo", "Adaptive", "Adaptativo", "Adaptiv", "Адаптивный", "自适应", "अनुकूली");
+        add("Fijo", "Fixed", "Fixo", "Fest", "Фиксир.", "固定", "स्थिर");
+        add("CALIDAD DEL MOVIMIENTO", "MOTION QUALITY", "QUALIDADE DO MOVIMENTO", "BEWEGUNGSQUALITÄT", "КАЧЕСТВО ДВИЖЕНИЯ", "运动质量", "मोशन गुणवत्ता");
+        add("Rápida", "Fast", "Rápida", "Schnell", "Быстрое", "快速", "तेज़");
+        add("Alta", "High", "Alta", "Hoch", "Высокое", "高", "उच्च");
+        add("CONTADOR DE FPS", "FPS COUNTER", "CONTADOR DE FPS", "FPS-ANZEIGE", "СЧЁТЧИК FPS", "帧率显示", "FPS काउंटर");
+        add("Oculto", "Hidden", "Oculto", "Aus", "Скрыт", "隐藏", "छिपा");
+        add("Visible", "Visible", "Visível", "An", "Виден", "显示", "दिखाएँ");
+        add("RESOLUCIÓN DE RENDER", "RENDER RESOLUTION", "RESOLUÇÃO DE RENDERIZAÇÃO", "RENDERAUFLÖSUNG", "РАЗРЕШЕНИЕ РЕНДЕРА", "渲染分辨率", "रेंडर रिज़ॉल्यूशन");
+        add("por eje", "per axis", "por eixo", "pro Achse", "по каждой оси", "每轴", "प्रति अक्ष");
+        add("INICIAR", "START", "INICIAR", "STARTEN", "СТАРТ", "开始", "शुरू करें");
+        add("Falló un filtro de video", "A video filter failed", "Um filtro de vídeo falhou", "Ein Videofilter ist fehlgeschlagen", "Сбой видеофильтра", "视频滤镜出错", "वीडियो फ़िल्टर विफल हुआ");
+        add("No se pudo crear la pantalla virtual: ", "Could not create the virtual display: ", "Não foi possível criar a tela virtual: ", "Virtuelles Display konnte nicht erstellt werden: ", "Не удалось создать виртуальный экран: ", "无法创建虚拟屏幕：", "वर्चुअल डिस्प्ले नहीं बन सका: ");
+        add("Atrás otra vez para salir", "Press back again to exit", "Volte novamente para sair", "Zum Beenden erneut zurück", "Нажмите «Назад» ещё раз для выхода", "再按一次返回退出", "बाहर निकलने के लिए फिर से बैक दबाएँ");
+        add("juego %.0f → salida %.0f fps · panel %.0f Hz", "game %.0f → output %.0f fps · panel %.0f Hz", "jogo %.0f → saída %.0f fps · tela %.0f Hz", "Spiel %.0f → Ausgabe %.0f fps · Display %.0f Hz", "игра %.0f → вывод %.0f fps · экран %.0f Гц", "游戏 %.0f → 输出 %.0f fps · 屏幕 %.0f Hz", "गेम %.0f → आउटपुट %.0f fps · पैनल %.0f Hz");
+        add(" · sin generar", " · not generating", " · sem gerar", " · keine Erzeugung", " · без генерации", " · 未生成", " · जनरेशन नहीं");
+        add(" (el panel no alcanza: limitá los FPS)", " (panel too slow: limit FPS)", " (a tela não acompanha: limite o FPS)", " (Display zu langsam: FPS begrenzen)", " (экран не успевает: ограничьте FPS)", " (屏幕刷新不足：请限制帧率)", " (पैनल धीमा है: FPS सीमित करें)");
+    }
+
+    static void cargar(Context c) {
+        actual = c.getSharedPreferences("idioma", Context.MODE_PRIVATE).getInt("i", 0);
+    }
+
+    static void siguiente(Context c) {
+        actual = (actual + 1) % BANDERAS.length;
+        c.getSharedPreferences("idioma", Context.MODE_PRIVATE).edit().putInt("i", actual).apply();
+    }
+
+    static String bandera() { return BANDERAS[actual]; }
+
+    static String t(String es) {
+        String[] v = TEXTOS.get(es);
+        return v == null ? es : v[actual];
+    }
+}
