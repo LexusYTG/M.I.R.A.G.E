@@ -11,6 +11,7 @@ import android.text.StaticLayout;
 import android.text.TextPaint;
 import android.view.*;
 import android.widget.OverScroller;
+import android.widget.Toast;
 import android.window.OnBackInvokedCallback;
 import android.window.OnBackInvokedDispatcher;
 import java.util.*;
@@ -21,8 +22,6 @@ public class MainActivity extends Activity {
     private static final String NOMBRE = "M.I.R.A.G.E";
     private static final int BG = 0xFF0B0D14, CARD = 0xFF161A26, LINE = 0xFF262C3D,
             TEXT = 0xFFF2F4FA, DIM = 0xFF8D95AD, A = 0xFF7C5CFF, B = 0xFF2FD6C3;
-    /** Generación de fotogramas. */
-    private static final int OFF = 0, ADAPTIVE = 1, TARGET = 2;
     private static final int MIN_TARGET = 30;
 
     private static final class App { String name, pkg, comp; Drawable icon; }
@@ -32,8 +31,8 @@ public class MainActivity extends Activity {
     private final List<App> apps = new ArrayList<>();
     private SharedPreferences prefs;
     private App app;
-    private int mode, scale, gen, mult, target, maxHz;
-    private boolean land, picking, fgHq, showFps, rescale;
+    private int scale, target, maxHz; // target 0 = adaptativo
+    private boolean land, picking, showFps, bilinear, easu, rcas, fg, genFirst;
     private Ui ui;
 
     private final Shizuku.OnRequestPermissionResultListener perm = (c, r) -> redraw();
@@ -46,17 +45,20 @@ public class MainActivity extends Activity {
         super.onCreate(b);
         prefs = getPreferences(MODE_PRIVATE);
         Idioma.cargar(this);
-        mode = prefs.getInt("mode", 2);
         scale = prefs.getInt("scale", 70);
         land = prefs.getBoolean("land", true);
-        int old = prefs.getInt("fgm", 0); // versión anterior: 0 apagada, 1 x2, 2 máxima
-        gen = prefs.getInt("gen", old == 0 ? OFF : ADAPTIVE);
-        mult = prefs.getInt("mult", old == 1 ? 2 : 4);
-        maxHz = Math.max(MIN_TARGET + 5, maxRefresh());
-        target = Math.min(maxHz, prefs.getInt("target", 90));
-        fgHq = prefs.getBoolean("fgq", false);
         showFps = prefs.getBoolean("fps", true);
-        rescale = prefs.getBoolean("res", true);
+        // Los valores por defecto salen de los ajustes de la versión anterior
+        int mode = prefs.getInt("mode", 2);
+        boolean res = prefs.getBoolean("res", true);
+        bilinear = prefs.getBoolean("bil", res && mode == 0);
+        easu = prefs.getBoolean("easu", res && mode > 0);
+        rcas = prefs.getBoolean("rcas", res && mode == 2);
+        int gen = prefs.getInt("gen", prefs.getInt("fgm", 0) == 0 ? 0 : 1);
+        fg = prefs.getBoolean("fg", gen != 0);
+        genFirst = prefs.getBoolean("genfirst", false);
+        maxHz = Math.max(MIN_TARGET + 5, maxRefresh());
+        target = Math.min(maxHz, prefs.getInt("tgt", gen == 2 ? prefs.getInt("target", 90) : 0));
         PackageManager pm = getPackageManager();
         Intent i = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
         for (ResolveInfo ri : pm.queryIntentActivities(i, 0)) {
@@ -112,19 +114,18 @@ public class MainActivity extends Activity {
 
     private void launch() {
         App a = app;
-        prefs.edit().putInt("mode", mode).putInt("scale", scale).putBoolean("land", land)
-                .putInt("gen", gen).putInt("mult", mult).putInt("target", target)
-                .putBoolean("fgq", fgHq).putBoolean("fps", showFps).putBoolean("res", rescale)
+        prefs.edit().putInt("scale", scale).putBoolean("land", land).putBoolean("fps", showFps)
+                .putBoolean("bil", bilinear).putBoolean("easu", easu).putBoolean("rcas", rcas)
+                .putBoolean("fg", fg).putInt("tgt", target).putBoolean("genfirst", genFirst)
                 .putString("comp", a.comp).apply();
         startActivity(new Intent(this, ViewerActivity.class)
                 .putExtra("pkg", a.pkg).putExtra("comp", a.comp)
-                .putExtra("scale", rescale ? scale / 100f : 1f)
-                .putExtra("mode", rescale ? mode : ScalerRenderer.MODE_BILINEAR) // al 100 % es copia 1:1
+                .putExtra("scale", bilinear || easu ? scale / 100f : 1f) // sin escalador, 100 %
+                .putExtra("easu", easu).putExtra("rcas", rcas)
                 .putExtra("land", land)
-                .putExtra("gen", gen != OFF)
-                .putExtra("target", gen == TARGET ? target : 0) // 0 = adaptativo
-                .putExtra("mult", mult)
-                .putExtra("fgq", fgHq).putExtra("fps", showFps));
+                .putExtra("gen", fg).putExtra("genfirst", genFirst)
+                .putExtra("target", target)
+                .putExtra("fps", showFps));
     }
 
     @Override
@@ -229,7 +230,10 @@ public class MainActivity extends Activity {
         private void slide(RectF slider, float x) {
             float f = Math.max(0, Math.min(1, (x - slider.left - 12 * d) / (slider.width() - 24 * d)));
             if (slider == resSlider) scale = 30 + Math.round(14 * f) * 5;
-            else target = Math.min(maxHz, MIN_TARGET + Math.round(f * (maxHz - MIN_TARGET) / 5) * 5);
+            else {
+                int i = Math.round(f * (targetSteps() + 1)); // la primera posición es "adaptativo"
+                target = i == 0 ? 0 : Math.min(maxHz, MIN_TARGET + (i - 1) * 5);
+            }
             invalidate();
         }
 
@@ -341,16 +345,40 @@ public class MainActivity extends Activity {
             }
         }
 
-        private void slider(Canvas c, RectF area, float fraction) {
+        private int targetSteps() {
+            return (maxHz - MIN_TARGET + 4) / 5;
+        }
+
+        private void toggle(Canvas c, String name, boolean on, Runnable flip) {
+            RectF r = row(48);
+            box(c, r, BG);
+            float size = 15;
+            font(size, true);
+            while (size > 9 && p.measureText(name) > r.width() - 90 * d) font(--size, true);
+            text(c, name, r.left + 14 * d, r.centerY() + 5 * d, size, on ? TEXT : DIM, true);
+            RectF track = new RectF(r.right - 58 * d, r.centerY() - 13 * d, r.right - 12 * d, r.centerY() + 13 * d);
+            hit(r, flip);
+            if (dry) return;
+            if (on) {
+                gradient(c, track, 13 * d);
+            } else {
+                p.setColor(LINE);
+                c.drawRoundRect(track, 13 * d, 13 * d, p);
+            }
+            p.setColor(TEXT);
+            c.drawCircle(on ? track.right - 13 * d : track.left + 13 * d, track.centerY(), 10 * d, p);
+        }
+
+        private void slider(Canvas c, RectF area, float fraction, boolean active) {
             RectF r = row(36);
-            area.set(r);
+            if (active) area.set(r);
             if (dry) return;
             float x0 = r.left + 12 * d, x1 = r.right - 12 * d, cy = r.centerY();
             float x = x0 + (x1 - x0) * fraction;
             p.setColor(LINE);
             c.drawRoundRect(x0, cy - 3 * d, x1, cy + 3 * d, 3 * d, 3 * d, p);
-            gradient(c, new RectF(x0, cy - 3 * d, x, cy + 3 * d), 3 * d);
-            p.setColor(TEXT);
+            if (active) gradient(c, new RectF(x0, cy - 3 * d, x, cy + 3 * d), 3 * d);
+            p.setColor(active ? TEXT : DIM);
             c.drawCircle(x, cy, 11 * d, p);
         }
 
@@ -439,39 +467,30 @@ public class MainActivity extends Activity {
             });
 
             card(c, () -> {
-                heading(c, Idioma.t("Fotogramas") + " (SIFG v1)");
-                segments(c, new String[]{Idioma.t("Apagado"), Idioma.t("Adaptativo"), Idioma.t("Objetivo")}, gen, n -> gen = n);
-                if (gen == OFF) {
-                    note(c, Idioma.t("Se muestran solo los fotogramas del juego."));
-                    return;
-                }
-                if (gen == ADAPTIVE) {
-                    note(c, Idioma.t("Multiplica los FPS del juego según lo que admita la pantalla."));
-                    label(c, Idioma.t("Multiplicador máximo"));
-                    segments(c, new String[]{"x2", "x4"}, mult == 2 ? 0 : 1, n -> mult = n == 0 ? 2 : 4);
-                } else {
-                    label(c, String.format(Locale.US, Idioma.t("Objetivo: %d fps"), target));
-                    slider(c, fpsSlider, (target - MIN_TARGET) / (float) (maxHz - MIN_TARGET));
-                    note(c, Idioma.t("Genera los fotogramas que falten para llegar, vaya a lo que vaya el juego."));
-                }
-                label(c, Idioma.t("Calidad del movimiento"));
-                segments(c, new String[]{Idioma.t("Rápida"), Idioma.t("Alta")}, fgHq ? 1 : 0, n -> fgHq = n == 1);
+                heading(c, Idioma.t("Fotogramas"));
+                toggle(c, "SIFG v1.0", fg, () -> fg = !fg);
+                label(c, target == 0 ? Idioma.t("Adaptativo")
+                        : String.format(Locale.US, Idioma.t("Objetivo: %d fps"), target));
+                float at = target == 0 ? 0 : ((target - MIN_TARGET + 4) / 5 + 1) / (float) (targetSteps() + 1);
+                slider(c, fpsSlider, at, fg);
+                toggle(c, Idioma.t("Generar antes de reescalar"), genFirst, () -> {
+                    genFirst = !genFirst;
+                    if (genFirst) Toast.makeText(MainActivity.this,
+                            Idioma.t("No se recomienda usar con EASU"), Toast.LENGTH_LONG).show();
+                });
             });
 
             card(c, () -> {
                 heading(c, Idioma.t("Imagen"));
-                label(c, Idioma.t("Reescalado"));
-                segments(c, new String[]{Idioma.t("Apagado"), Idioma.t("Activado")}, rescale ? 1 : 0, n -> rescale = n == 1);
-                if (!rescale) return;
-                label(c, Idioma.t("Filtro"));
-                segments(c, new String[]{Idioma.t("Bilineal"), "EASU", "EASU+RCAS"}, mode, n -> mode = n);
-                label(c, Idioma.t("Resolución de render") + ": " + scale + " % " + Idioma.t("por eje"));
-                slider(c, resSlider, (scale - 30) / 70f);
-            });
-
-            card(c, () -> {
-                heading(c, Idioma.t("Contador de FPS"));
-                segments(c, new String[]{Idioma.t("Oculto"), Idioma.t("Visible")}, showFps ? 1 : 0, n -> showFps = n == 1);
+                // Bilineal y EASU son dos escaladores: solo uno a la vez
+                toggle(c, Idioma.t("Bilineal"), bilinear, () -> { bilinear = !bilinear; if (bilinear) easu = false; });
+                toggle(c, "EASU", easu, () -> { easu = !easu; if (easu) bilinear = false; });
+                toggle(c, "RCAS", rcas, () -> rcas = !rcas);
+                toggle(c, Idioma.t("Contador de FPS"), showFps, () -> showFps = !showFps);
+                boolean scaled = bilinear || easu;
+                label(c, Idioma.t("Resolución de render") + ": "
+                        + (scaled ? scale + " % " + Idioma.t("por eje") : "100 %"));
+                slider(c, resSlider, scaled ? (scale - 30) / 70f : 1f, scaled);
             });
         }
 

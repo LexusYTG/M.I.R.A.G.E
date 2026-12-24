@@ -44,6 +44,8 @@ final class Idioma {
         add("Contador de FPS", "FPS counter", "Contador de FPS", "FPS-Anzeige", "Счётчик FPS", "帧率显示", "FPS काउंटर");
         add("Oculto", "Hidden", "Oculto", "Aus", "Скрыт", "隐藏", "छिपा");
         add("Visible", "Visible", "Visível", "An", "Виден", "显示", "दिखाएँ");
+        add("Generar antes de reescalar", "Generate before upscaling", "Gerar antes de redimensionar", "Vor dem Hochskalieren erzeugen", "Генерация до масштабирования", "放大前生成帧", "अपस्केलिंग से पहले जनरेट करें");
+        add("No se recomienda usar con EASU", "Not recommended with EASU", "Não recomendado com EASU", "Mit EASU nicht empfohlen", "Не рекомендуется с EASU", "不建议与 EASU 一起使用", "EASU के साथ इस्तेमाल की सलाह नहीं दी जाती");
         add("Iniciar", "Start", "Iniciar", "Starten", "Старт", "开始", "शुरू करें");
         add("Falló un filtro de video", "A video filter failed", "Um filtro de vídeo falhou", "Ein Videofilter ist fehlgeschlagen", "Сбой видеофильтра", "视频滤镜出错", "वीडियो फ़िल्टर विफल हुआ");
         add("No se pudo crear la pantalla virtual: ", "Could not create the virtual display: ", "Não foi possível criar a tela virtual: ", "Virtuelles Display konnte nicht erstellt werden: ", "Не удалось создать виртуальный экран: ", "无法创建虚拟屏幕：", "वर्चुअल डिस्प्ले नहीं बन सका: ");

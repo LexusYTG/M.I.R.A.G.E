@@ -74,7 +74,8 @@ public class ViewerActivity extends Activity implements ScalerRenderer.Callback,
         pkg = getIntent().getStringExtra("pkg");
         comp = getIntent().getStringExtra("comp");
         scale = getIntent().getFloatExtra("scale", 0.7f);
-        int mode = getIntent().getIntExtra("mode", ScalerRenderer.MODE_EASU_RCAS);
+        boolean easu = getIntent().getBooleanExtra("easu", true);
+        boolean rcas = getIntent().getBooleanExtra("rcas", true);
         boolean land = getIntent().getBooleanExtra("land", false);
 
         setRequestedOrientation(land
@@ -93,12 +94,12 @@ public class ViewerActivity extends Activity implements ScalerRenderer.Callback,
         int target = getIntent().getIntExtra("target", 0); // 0 = adaptativo
         outMode = pickMode(target);
         boolean gen = getIntent().getBooleanExtra("gen", false);
-        // Bilineal: se genera y dibuja a resolución de origen y estira el compositor.
-        // Sin generación ni contador, no queda nada que hacer en el medio.
-        boolean compositorScales = mode == ScalerRenderer.MODE_BILINEAR;
-        passthrough = compositorScales && !gen && !showStats;
-        renderer = new ScalerRenderer(srcW, srcH, mode, 0.25f,
-                gen, target, getIntent().getIntExtra("mult", 4),
+        // Sin EASU se dibuja a resolución de origen y estira el compositor.
+        // Sin RCAS, generación ni contador, no queda nada que hacer en el medio.
+        boolean compositorScales = !easu;
+        passthrough = compositorScales && !rcas && !gen && !showStats;
+        renderer = new ScalerRenderer(srcW, srcH, easu, rcas, 0.25f,
+                gen, getIntent().getBooleanExtra("genfirst", false), target, getIntent().getIntExtra("mult", 4),
                 getIntent().getBooleanExtra("fgq", false), showStats, outMode.getRefreshRate(), this);
         SurfaceView screen = new SurfaceView(this);
         screen.getHolder().addCallback(this);
