@@ -100,7 +100,7 @@ public class ViewerActivity extends Activity implements ScalerRenderer.Callback,
         passthrough = compositorScales && !rcas && !gen && !showStats;
         renderer = new ScalerRenderer(srcW, srcH, easu, rcas, 0.25f,
                 gen, getIntent().getBooleanExtra("genfirst", false), target, getIntent().getIntExtra("mult", 4),
-                getIntent().getBooleanExtra("fgq", false), showStats, outMode.getRefreshRate(), this);
+                getIntent().getBooleanExtra("fgq", false), getIntent().getBooleanExtra("lite", false), showStats, outMode.getRefreshRate(), this);
         SurfaceView screen = new SurfaceView(this);
         screen.getHolder().addCallback(this);
         if (compositorScales) screen.getHolder().setFixedSize(srcW, srcH);

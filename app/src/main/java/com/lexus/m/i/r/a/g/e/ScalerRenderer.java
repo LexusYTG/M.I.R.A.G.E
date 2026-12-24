@@ -53,7 +53,7 @@ final class ScalerRenderer implements SurfaceTexture.OnFrameAvailableListener, C
 
     private final int srcW, srcH;
     private final float sharpStops;
-    private final boolean generate, genFirst, highQuality, showStats;
+    private final boolean generate, genFirst, highQuality, lite, showStats;
     private final int targetFps; // 0 = adaptativo
     private final Callback cb;
     private final HandlerThread thread = new HandlerThread("gamescaler-gl", Process.THREAD_PRIORITY_URGENT_DISPLAY);
@@ -107,7 +107,7 @@ final class ScalerRenderer implements SurfaceTexture.OnFrameAvailableListener, C
     private int realCount, outCount;
 
     ScalerRenderer(int srcW, int srcH, boolean easu, boolean rcas, float sharpStops, boolean generate,
-                   boolean genFirst, int targetFps, int maxMult, boolean highQuality, boolean showStats, float hz, Callback cb) {
+                   boolean genFirst, int targetFps, int maxMult, boolean highQuality, boolean lite, boolean showStats, float hz, Callback cb) {
         this.srcW = srcW;
         this.srcH = srcH;
         useEasu = easu;
@@ -117,6 +117,7 @@ final class ScalerRenderer implements SurfaceTexture.OnFrameAvailableListener, C
         this.generate = generate;
         this.targetFps = targetFps;
         this.highQuality = highQuality;
+        this.lite = lite;
         this.showStats = showStats;
         this.vsync = (long) (1e9 / hz);
         this.cb = cb;
@@ -244,7 +245,7 @@ final class ScalerRenderer implements SurfaceTexture.OnFrameAvailableListener, C
         }
         if (generate) {
             try {
-                fg = new SIFG(srcW, srcH, highQuality);
+                fg = new SIFG(srcW, srcH, highQuality, lite);
                 if (genFirst && filtering()) mid = Gl.target(srcW, srcH, GLES30.GL_RGBA8, GLES30.GL_LINEAR, 1);
             } catch (RuntimeException e) {
                 Log.e(TAG, "Falló la generación de fotogramas", e);

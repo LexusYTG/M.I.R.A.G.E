@@ -35,10 +35,15 @@ final class SIFG {
 
     private final int pLuma, pDiff, pSearch, pMedian, pMask, pSelect, pVisibility, pWarp;
 
+    private final boolean lite; // Lite: solo mezcla, sin calcular movimiento
+    private final int pBlend;
+
     private int fieldSet, hudSet;
     private boolean history;
 
-    SIFG(int srcW, int srcH, boolean highQuality) {
+    SIFG(int srcW, int srcH, boolean highQuality, boolean lite) {
+        this.lite = lite;
+        pBlend = load(BLEND, "uPrev", "uCur");
         this.srcW = srcW;
         this.srcH = srcH;
         finest = highQuality ? 1 : 2;
@@ -108,7 +113,7 @@ final class SIFG {
     /** Pirámide de luma del frame recién copiado en {@code color}. */
     void pyramid(int slot, int color) {
         GLES30.glUseProgram(pLuma);
-        for (int k = 1; k <= COARSEST; k++) {
+        for (int k = 1; k <= (lite ? 1 : COARSEST); k++) { // Lite: solo para detectar repetidos
             Gl.pass(luma[slot][k]);
             Gl.texture(0, k == 1 ? color : luma[slot][k - 1].tex);
             Gl.f2(pLuma, "uSize", lw[k], lh[k]);
@@ -164,6 +169,7 @@ final class SIFG {
 
     /** Movimiento entre dos frames. Las pirámides de ambos ya tienen que estar hechas. */
     void estimate(int prev, int cur, int prevColor, int curColor) {
+        if (lite) return;
         int next = 1 - fieldSet;
         float mapX = lw[finest] / (gw[finest] * 4f), mapY = lh[finest] / (gh[finest] * 4f);
 
@@ -239,6 +245,15 @@ final class SIFG {
      * Las imágenes pueden tener cualquier resolución.
      */
     void interpolate(float t, int prevImage, int curImage, int fbo, int w, int h, boolean older) {
+        if (lite) { // el anterior translúcido sobre el actual
+            GLES30.glUseProgram(pBlend);
+            Gl.pass(fbo, w, h);
+            Gl.texture(0, prevImage);
+            Gl.texture(1, curImage);
+            Gl.f1(pBlend, "uT", t);
+            Gl.draw();
+            return;
+        }
         int set = older ? 1 - fieldSet : fieldSet;
         Gl.Target mask = hud[older ? 1 - hudSet : hudSet];
         GLES30.glUseProgram(pVisibility);
@@ -265,6 +280,21 @@ final class SIFG {
         Gl.f1(pWarp, "uT", t);
         Gl.draw();
     }
+
+    // ---- blend (Lite) ----
+    private static final String BLEND = """
+#version 300 es
+precision mediump float;
+uniform mediump sampler2D uPrev;
+uniform mediump sampler2D uCur;
+uniform float uT;
+in highp vec2 vUv;
+out vec4 fragColor;
+
+void main() {
+    fragColor = vec4(mix(texture(uPrev, vUv).rgb, texture(uCur, vUv).rgb, uT), 1.0);
+}
+""";
 
     // ---- luma ----
     private static final String LUMA = """
