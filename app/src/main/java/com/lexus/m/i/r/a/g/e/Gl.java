@@ -1,12 +1,6 @@
 package com.lexus.m.i.r.a.g.e;
 
-import android.content.res.AssetManager;
 import android.opengl.GLES30;
-
-import java.io.ByteArrayOutputStream;
-import java.io.IOException;
-import java.io.InputStream;
-import java.nio.charset.StandardCharsets;
 
 /** Utilidades mínimas de OpenGL ES compartidas por el escalador y la generación de fotogramas. */
 final class Gl {
@@ -52,9 +46,12 @@ final class Gl {
     }
 
     static int program(String fs) {
+        return program(fs.startsWith("#version 310") ? VS.replace("300 es", "310 es") : VS, fs);
+    }
+
+    static int program(String vs, String fs) {
         int p = GLES30.glCreateProgram();
-        GLES30.glAttachShader(p, compile(GLES30.GL_VERTEX_SHADER,
-                fs.startsWith("#version 310") ? VS.replace("300 es", "310 es") : VS));
+        GLES30.glAttachShader(p, compile(GLES30.GL_VERTEX_SHADER, vs));
         GLES30.glAttachShader(p, compile(GLES30.GL_FRAGMENT_SHADER, fs));
         GLES30.glLinkProgram(p);
         int[] ok = new int[1];
@@ -79,16 +76,6 @@ final class Gl {
 
     static void f2(int program, String name, float x, float y) {
         GLES30.glUniform2f(GLES30.glGetUniformLocation(program, name), x, y);
-    }
-
-    static String asset(AssetManager assets, String name) throws IOException {
-        try (InputStream in = assets.open(name)) {
-            ByteArrayOutputStream bo = new ByteArrayOutputStream();
-            byte[] buf = new byte[8192];
-            int n;
-            while ((n = in.read(buf)) > 0) bo.write(buf, 0, n);
-            return new String(bo.toByteArray(), StandardCharsets.UTF_8);
-        }
     }
 
     static Target target(int w, int h, int format, int filter, int levels) {

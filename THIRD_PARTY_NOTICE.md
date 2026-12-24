@@ -1,10 +1,10 @@
 # Avisos de terceros
 
 ## AMD FidelityFX Super Resolution 1.0
-Archivos: `app/src/main/assets/ffx_a.h` y `app/src/main/assets/ffx_fsr1.h`
+Archivo: `app/src/main/java/com/lexus/m/i/r/a/g/e/Fsr.java`
 Origen: https://github.com/GPUOpen-Effects/FidelityFX-FSR (rama master)
-Los archivos se distribuyen sin modificar. Al armar el shader, `ScalerRenderer` ajusta en memoria
-tres asignaciones `int` -> `uint` para que compile en GLSL ES.
+Versión modificada: EASU y RCAS portados a mano a GLSL ES en media precisión para GPU Mali.
+Los cambios respecto del original están descritos en la cabecera del archivo.
 
 ```
 Copyright (c) 2021 Advanced Micro Devices, Inc. All rights reserved.

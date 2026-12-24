@@ -1,6 +1,5 @@
 package com.lexus.m.i.r.a.g.e;
 
-import android.content.res.AssetManager;
 import android.graphics.SurfaceTexture;
 import android.opengl.EGL14;
 import android.opengl.EGLConfig;
@@ -17,23 +16,23 @@ import android.util.Log;
 import android.view.Choreographer;
 import android.view.Surface;
 
-import java.io.IOException;
 import java.util.Arrays;
 import java.util.Locale;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
 /**
- * Pipeline: pantalla virtual (SurfaceTexture OES) -> textura baja -> [EASU] -> [RCAS] -> pantalla,
+ * Pipeline: pantalla virtual (SurfaceTexture OES) -> textura baja -> [SIFG] -> [EASU] -> [RCAS] -> pantalla,
  * con fotogramas intermedios opcionales (ver SIFG; el ritmo lo decide Pacer). Usa un hilo EGL propio.
  *
  * Para que presentar no sea nunca el cuello de botella:
  * - no se espera a la GPU: comparaciones e imágenes en vuelo se consultan sin bloquear;
- * - FSR se hace una vez por frame del juego, así cada imagen presentada cuesta una sola pasada;
- * - como mucho una imagen por vsync y dos en vuelo: si la GPU no llega, se saltea, no se encola.
+ * - los intermedios se generan a resolución de origen; FSR va después, en cada imagen presentada;
+ * - generando, como mucho una imagen por vsync y dos en vuelo: si la GPU no llega, se saltea;
+ * - sin generar, una sola en vuelo, y apenas la GPU se libera sale el frame más nuevo.
  *
- * EASU y RCAS son los shaders oficiales de AMD FidelityFX FSR 1 (MIT), tomados de
- * assets/ffx_a.h y assets/ffx_fsr1.h sin modificar. Requiere OpenGL ES 3.1+ (textureGather).
+ * EASU y RCAS son los de FidelityFX FSR 1 portados a media precisión para Mali (ver Fsr).
+ * Requiere OpenGL ES 3.1+ (textureGather).
  */
 final class ScalerRenderer implements SurfaceTexture.OnFrameAvailableListener, Choreographer.FrameCallback {
 
@@ -50,15 +49,16 @@ final class ScalerRenderer implements SurfaceTexture.OnFrameAvailableListener, C
     private static final long STATS_NS = 500_000_000L;
     /** Si la GPU no contesta en este tiempo, se deja de esperar esa respuesta. */
     private static final long GIVE_UP_NS = 100_000_000L;
+    /** Tope de la espera del camino directo: unos dos vsync a 60 Hz. */
+    private static final long MAX_WAIT_NS = 32_000_000L;
     private static final int SLOTS = SIFG.SLOTS;
 
-    private final AssetManager assets;
     private final int srcW, srcH;
     private final float sharpStops;
     private final boolean generate, highQuality, showStats;
     private final int targetFps; // 0 = adaptativo
     private final Callback cb;
-    private final HandlerThread thread = new HandlerThread("gamescaler-gl", Process.THREAD_PRIORITY_DISPLAY);
+    private final HandlerThread thread = new HandlerThread("gamescaler-gl", Process.THREAD_PRIORITY_URGENT_DISPLAY);
     private Handler handler;
     private final Runnable consume = this::consumeFrame;
     private final float[] stm = new float[16];
@@ -75,7 +75,7 @@ final class ScalerRenderer implements SurfaceTexture.OnFrameAvailableListener, C
     private Surface input;
     private int oesTex, pCopy, pBlit, pEasu, pRcas, uSt;
     private final Gl.Target[] low = new Gl.Target[SLOTS];  // copia del juego, a resolución de origen
-    private final Gl.Target[] full = new Gl.Target[SLOTS]; // ya filtrada, a resolución de pantalla
+    private Gl.Target mid;                                 // intermedio generado, antes de FSR
     private Gl.Target easuOut;                             // paso previo a RCAS
     private int outW, outH;
 
@@ -83,7 +83,7 @@ final class ScalerRenderer implements SurfaceTexture.OnFrameAvailableListener, C
     private int pending;
     private long arrival;
     private boolean hasImage;
-    private final boolean[] ready = new boolean[SLOTS];    // full[i] está al día
+    private boolean fresh; // camino directo: hay un frame tomado que todavía no se dibujó
     private final boolean[] checking = new boolean[SLOTS]; // esperando saber si es repetido
     private final boolean[] compared = new boolean[SLOTS];
     private final long[] stamp = new long[SLOTS], asked = new long[SLOTS];
@@ -106,9 +106,8 @@ final class ScalerRenderer implements SurfaceTexture.OnFrameAvailableListener, C
     private long statsStart;
     private int realCount, outCount;
 
-    ScalerRenderer(AssetManager assets, int srcW, int srcH, int mode, float sharpStops, boolean generate,
+    ScalerRenderer(int srcW, int srcH, int mode, float sharpStops, boolean generate,
                    int targetFps, int maxMult, boolean highQuality, boolean showStats, float hz, Callback cb) {
-        this.assets = assets;
         this.srcW = srcW;
         this.srcH = srcH;
         this.mode = mode;
@@ -213,22 +212,20 @@ final class ScalerRenderer implements SurfaceTexture.OnFrameAvailableListener, C
     private void initGl() {
         GLES30.glDisable(GLES30.GL_DEPTH_TEST);
         GLES30.glDisable(GLES30.GL_BLEND);
-        pCopy = Gl.program(FS_COPY);
+        pCopy = Gl.program(VS_COPY, FS_COPY);
         pBlit = Gl.program(FS_BLIT);
         uSt = GLES30.glGetUniformLocation(pCopy, "uSt");
         try {
-            if (mode >= MODE_EASU) pEasu = Gl.program(easuSource());
-            if (mode == MODE_EASU_RCAS) pRcas = Gl.program(rcasSource());
-        } catch (IOException | RuntimeException | LinkageError e) {
+            if (mode >= MODE_EASU) pEasu = Gl.program(Fsr.EASU);
+            if (mode == MODE_EASU_RCAS) pRcas = Gl.program(Fsr.RCAS);
+        } catch (RuntimeException e) {
             Log.e(TAG, "FSR falló", e);
             mode = MODE_BILINEAR; // sigue andando sin FSR y muestra el motivo
             cb.onFilterError(e.toString());
         }
         if (mode == MODE_EASU_RCAS) {
-            // Igual que FsrRcasCon: el shader de 32 bits solo usa el primer valor.
             GLES30.glUseProgram(pRcas);
-            GLES30.glUniform4ui(GLES30.glGetUniformLocation(pRcas, "uCon"),
-                    Float.floatToRawIntBits((float) Math.pow(2, -sharpStops)), 0, 0, 0);
+            Gl.f1(pRcas, "uSharp", (float) Math.pow(2, -sharpStops));
         }
 
         int[] t = new int[1];
@@ -240,12 +237,13 @@ final class ScalerRenderer implements SurfaceTexture.OnFrameAvailableListener, C
         GLES30.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES30.GL_TEXTURE_WRAP_S, GLES30.GL_CLAMP_TO_EDGE);
         GLES30.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_CLAMP_TO_EDGE);
 
-        for (int i = 0; i < SLOTS; i++) {
+        for (int i = 0; i < (generate ? SLOTS : 1); i++) { // sin generar solo se usa el primero
             low[i] = Gl.target(srcW, srcH, GLES30.GL_RGBA8, GLES30.GL_LINEAR, 1);
         }
         if (generate) {
             try {
                 fg = new SIFG(srcW, srcH, highQuality);
+                if (mode != MODE_BILINEAR) mid = Gl.target(srcW, srcH, GLES30.GL_RGBA8, GLES30.GL_LINEAR, 1);
             } catch (RuntimeException e) {
                 Log.e(TAG, "Falló la generación de fotogramas", e);
                 cb.onFilterError(e.toString());
@@ -297,18 +295,12 @@ final class ScalerRenderer implements SurfaceTexture.OnFrameAvailableListener, C
     private void resize(int w, int h) {
         outW = w;
         outH = h;
-        for (int i = 0; i < SLOTS; i++) {
-            if (full[i] != null) full[i].delete();
-            full[i] = null;
-        }
         if (easuOut != null) easuOut.delete();
         easuOut = null;
         if (mode == MODE_BILINEAR) return;
         GLES30.glUseProgram(pEasu);
         setEasuUniforms(); // solo cambian con el tamaño
         if (mode == MODE_EASU_RCAS) easuOut = Gl.target(w, h, GLES30.GL_RGBA8, GLES30.GL_LINEAR, 1);
-        if (fg == null) return; // sin generación todo va directo a la pantalla
-        for (int i = 0; i < SLOTS; i++) full[i] = Gl.target(w, h, GLES30.GL_RGBA8, GLES30.GL_LINEAR, 1);
     }
 
     /** Olvida los frames guardados: cambió la superficie o el juego dibuja sin que se vea. */
@@ -316,7 +308,6 @@ final class ScalerRenderer implements SurfaceTexture.OnFrameAvailableListener, C
         pacer.clear();
         nChecks = 0;
         Arrays.fill(checking, false);
-        Arrays.fill(ready, false);
         ref = waiting = -1;
         shown = -1;
         resetMotion();
@@ -338,27 +329,35 @@ final class ScalerRenderer implements SurfaceTexture.OnFrameAvailableListener, C
     }
 
     private void consumeFrame() {
+        if (released) return;
         int n = pending;
         pending = 0;
-        if (released || n == 0) return;
         for (int i = 0; i < n; i++) st.updateTexImage(); // siempre se consume: al juego no se lo frena
-        st.getTransformMatrix(stm);
-        hasImage = true;
+        if (n == 0 && !fresh) return;
+        if (n > 0) {
+            st.getTransformMatrix(stm);
+            hasImage = true;
+            if (fg == null && window != EGL14.EGL_NO_SURFACE) realCount++;
+        }
         if (window == EGL14.EGL_NO_SURFACE) {
+            fresh = false;
             forget();
             return;
         }
 
         if (fg == null) { // camino directo, sin agregar latencia
-            realCount++;
+            if (waitForGpu()) {
+                fresh = true;
+                handler.post(consume); // detrás de los avisos llegados en la espera: sale el más nuevo
+                return;
+            }
+            fresh = false;
             if (mode != MODE_BILINEAR) copy(low[0]);
-            if (gpuFree()) showDirect(0);
-            else waiting = 0;
+            showDirect(0);
         } else {
             int slot = freeSlot();
             if (slot >= 0) {
                 copy(low[slot]);
-                ready[slot] = false;
                 fg.pyramid(slot, low[slot].tex);
                 compared[slot] = ref >= 0;
                 if (compared[slot]) fg.beginDiff(slot, ref);
@@ -479,13 +478,6 @@ final class ScalerRenderer implements SurfaceTexture.OnFrameAvailableListener, C
     /** Adelanta, un paso por vsync y después de presentar, el trabajo de lo que viene. */
     private void prepareAhead() {
         int n = pacer.size();
-        for (int i = 0; i < n; i++) {
-            int slot = pacer.slot(i);
-            if (full[slot] != null && !ready[slot]) {
-                prepare(slot);
-                return;
-            }
-        }
         if (n < 2) return;
         long current = pacer.seq(1);
         if (current != estSeq && current != prevSeq) motion(pacer.slot(0), pacer.slot(1), current);
@@ -517,50 +509,44 @@ final class ScalerRenderer implements SurfaceTexture.OnFrameAvailableListener, C
         drawGame(t.fbo, t.w, t.h);
     }
 
-    /** FSR del frame a tamaño de pantalla, una sola vez: reales e intermedios salen de ahí. */
-    private void prepare(int slot) {
-        if (full[slot] == null || ready[slot]) return;
+    /** Una imagen a resolución de origen, a la pantalla con el filtro elegido. */
+    private void filter(int tex) {
         if (mode == MODE_EASU_RCAS) {
-            easu(low[slot].tex, easuOut.fbo);
-            rcas(easuOut.tex, full[slot].fbo);
-        } else {
-            easu(low[slot].tex, full[slot].fbo);
-        }
-        ready[slot] = true;
-    }
-
-    private int image(int slot) {
-        return full[slot] != null ? full[slot].tex : low[slot].tex;
-    }
-
-    /** El frame actual derecho a la pantalla con los filtros elegidos, sin guardar el resultado. */
-    private void showDirect(int slot) {
-        if (mode == MODE_EASU_RCAS) {
-            easu(low[slot].tex, easuOut.fbo);
+            easu(tex, easuOut.fbo);
             rcas(easuOut.tex, 0);
         } else if (mode == MODE_EASU) {
-            easu(low[slot].tex, 0);
-        } else if (fg == null) {
+            easu(tex, 0);
+        } else {
+            blit(tex);
+        }
+    }
+
+    /** El frame actual derecho a la pantalla con los filtros elegidos. */
+    private void showDirect(int slot) {
+        if (mode == MODE_BILINEAR && fg == null) {
             drawGame(0, outW, outH); // sin filtros ni generación: una sola pasada
         } else {
-            blit(low[slot].tex);
+            filter(low[slot].tex);
         }
         swap();
         waiting = -1;
     }
 
     private void showReal(int slot) {
-        prepare(slot);
-        blit(image(slot));
+        filter(low[slot].tex);
         swap();
     }
 
+    /** Primero se genera a resolución de origen y después se reescala. */
     private void showGenerated(float t) {
         int a = pacer.slot(0), b = pacer.slot(1);
-        prepare(a);
-        prepare(b);
         boolean older = motion(a, b, pacer.seq(1));
-        fg.interpolate(t, image(a), image(b), 0, outW, outH, older);
+        if (mode == MODE_BILINEAR) {
+            fg.interpolate(t, low[a].tex, low[b].tex, 0, outW, outH, older);
+        } else {
+            fg.interpolate(t, low[a].tex, low[b].tex, mid.fbo, srcW, srcH, older);
+            filter(mid.tex);
+        }
         swap();
     }
 
@@ -583,6 +569,21 @@ final class ScalerRenderer implements SurfaceTexture.OnFrameAvailableListener, C
         GLES30.glUseProgram(pRcas);
         Gl.texture(0, tex);
         Gl.draw();
+    }
+
+    /**
+     * Camino directo: una sola imagen en vuelo. Si la anterior sigue en la GPU se la espera acá,
+     * no hasta el vsync siguiente. True si hubo que esperar.
+     */
+    private boolean waitForGpu() {
+        int last = nextFlight ^ 1;
+        long fence = flight[last];
+        if (fence == 0 || GLES30.glClientWaitSync(fence, GLES30.GL_SYNC_FLUSH_COMMANDS_BIT, 0)
+                != GLES30.GL_TIMEOUT_EXPIRED) return false;
+        GLES30.glClientWaitSync(fence, GLES30.GL_SYNC_FLUSH_COMMANDS_BIT, MAX_WAIT_NS);
+        GLES30.glDeleteSync(fence); // terminó o se la da por perdida: no se vuelve a esperar
+        flight[last] = 0;
+        return true;
     }
 
     /** false si la GPU todavía no terminó las dos imágenes anteriores: mejor saltear que encolar. */
@@ -622,109 +623,46 @@ final class ScalerRenderer implements SurfaceTexture.OnFrameAvailableListener, C
 
     // ---------------------------------------------------------------- shaders
 
+    /** La transformación del SurfaceTexture va por vértice: el fragmento solo lee la textura. */
+    private static final String VS_COPY = """
+            #version 300 es
+            uniform mat4 uSt;
+            out highp vec2 vUv;
+            void main() {
+                vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));
+                vUv = (uSt * vec4(p, 0.0, 1.0)).xy;
+                gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
+            }
+            """;
+
     private static final String FS_COPY = """
             #version 300 es
             #extension GL_OES_EGL_image_external_essl3 : require
-            precision highp float;
-            uniform samplerExternalOES uTex;
-            uniform mat4 uSt;
-            in vec2 vUv;
+            precision mediump float;
+            uniform mediump samplerExternalOES uTex;
+            in highp vec2 vUv;
             out vec4 fragColor;
             void main() {
-                fragColor = texture(uTex, (uSt * vec4(vUv, 0.0, 1.0)).xy);
+                fragColor = texture(uTex, vUv);
             }
             """;
 
     private static final String FS_BLIT = """
             #version 300 es
-            precision highp float;
-            uniform sampler2D uTex;
-            in vec2 vUv;
+            precision mediump float;
+            uniform mediump sampler2D uTex;
+            in highp vec2 vUv;
             out vec4 fragColor;
             void main() {
                 fragColor = vec4(texture(uTex, vUv).rgb, 1.0);
             }
             """;
 
-    private static final String PREAMBLE = """
-            #version 310 es
-            precision highp float;
-            precision highp int;
-            precision highp sampler2D;
-            #define A_GPU 1
-            #define A_GLSL 1
-            """;
-
-    /**
-     * ffx_fsr1.h asigna int a uint en FsrEasuCon y FsrRcasCon. GLSL de escritorio lo admite, GLSL ES no.
-     * Se corrige solo en memoria: el archivo de assets queda igual al de AMD.
-     */
-    private String fsr1() throws IOException {
-        return Gl.asset(assets, "ffx_fsr1.h")
-                .replace("con3[2]=con3[3]=0;", "con3[2]=con3[3]=AU1_(0);")
-                .replace("con[2]=0;", "con[2]=AU1_(0);")
-                .replace("con[3]=0;", "con[3]=AU1_(0);");
-    }
-
-    private String easuSource() throws IOException {
-        return PREAMBLE
-                + Gl.asset(assets, "ffx_a.h") + "\n"
-                + "#define FSR_EASU_F 1\n"
-                + """
-                uniform sampler2D uTex;
-                uniform uvec4 uCon0, uCon1, uCon2, uCon3;
-                out vec4 fragColor;
-                AF4 FsrEasuRF(AF2 p) { return AF4(textureGather(uTex, p, 0)); }
-                AF4 FsrEasuGF(AF2 p) { return AF4(textureGather(uTex, p, 1)); }
-                AF4 FsrEasuBF(AF2 p) { return AF4(textureGather(uTex, p, 2)); }
-                """
-                + fsr1() + "\n"
-                + """
-                void main() {
-                    AU2 ip = AU2(gl_FragCoord.xy);
-                    AF3 c;
-                    FsrEasuF(c, ip, uCon0, uCon1, uCon2, uCon3);
-                    fragColor = vec4(c, 1.0);
-                }
-                """;
-    }
-
-    private String rcasSource() throws IOException {
-        return PREAMBLE
-                + Gl.asset(assets, "ffx_a.h") + "\n"
-                + "#define FSR_RCAS_F 1\n"
-                + """
-                uniform sampler2D uTex;
-                uniform uvec4 uCon;
-                out vec4 fragColor;
-                AF4 FsrRcasLoadF(ASU2 p) {
-                    return AF4(texelFetch(uTex, clamp(p, ASU2(0), textureSize(uTex, 0) - 1), 0));
-                }
-                void FsrRcasInputF(inout AF1 r, inout AF1 g, inout AF1 b) {}
-                """
-                + fsr1() + "\n"
-                + """
-                void main() {
-                    AU2 ip = AU2(gl_FragCoord.xy);
-                    AF3 c;
-                    FsrRcasF(c.r, c.g, c.b, ip, uCon);
-                    fragColor = vec4(c, 1.0);
-                }
-                """;
-    }
-
     /** Mismas cuentas que FsrEasuCon, hechas en CPU. */
     private void setEasuUniforms() {
         float rx = (float) srcW / outW, ry = (float) srcH / outH;
-        float px = 1f / srcW, py = 1f / srcH;
-        con("uCon0", rx, ry, 0.5f * rx - 0.5f, 0.5f * ry - 0.5f);
-        con("uCon1", px, py, px, -py);
-        con("uCon2", -px, 2f * py, px, 2f * py);
-        con("uCon3", 0f, 4f * py, 0f, 0f);
-    }
-
-    private void con(String name, float x, float y, float z, float w) {
-        GLES30.glUniform4ui(GLES30.glGetUniformLocation(pEasu, name), Float.floatToRawIntBits(x),
-                Float.floatToRawIntBits(y), Float.floatToRawIntBits(z), Float.floatToRawIntBits(w));
+        GLES30.glUniform4f(GLES30.glGetUniformLocation(pEasu, "uMap"),
+                rx, ry, 0.5f * rx - 0.5f, 0.5f * ry - 0.5f);
+        Gl.f2(pEasu, "uTexel", 1f / srcW, 1f / srcH);
     }
 }

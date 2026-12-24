@@ -9,6 +9,7 @@ import android.window.OnBackInvokedDispatcher;
 import android.content.ComponentName;
 import android.content.ServiceConnection;
 import android.graphics.Matrix;
+import android.graphics.PixelFormat;
 import android.graphics.Rect;
 import android.hardware.display.DisplayManager;
 import android.os.Bundle;
@@ -16,10 +17,12 @@ import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
 import android.os.RemoteException;
+import android.util.Log;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.Display;
 import android.view.Gravity;
+import android.view.InputDevice;
 import android.view.Surface;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
@@ -40,6 +43,9 @@ public class ViewerActivity extends Activity implements ScalerRenderer.Callback,
     private TextView stats;
     private IUserService svc;
     private Surface srcSurface;
+    // Paso directo: el juego dibuja en la superficie visible, sin pasar por la GPU de la app
+    private boolean passthrough;
+    private Surface screenSurface;
     private Shizuku.UserServiceArgs args;
     private int displayId = -1;
     private int srcW, srcH;
@@ -86,11 +92,18 @@ public class ViewerActivity extends Activity implements ScalerRenderer.Callback,
         boolean showStats = getIntent().getBooleanExtra("fps", false);
         int target = getIntent().getIntExtra("target", 0); // 0 = adaptativo
         outMode = pickMode(target);
-        renderer = new ScalerRenderer(getAssets(), srcW, srcH, mode, 0.25f,
-                getIntent().getBooleanExtra("gen", false), target, getIntent().getIntExtra("mult", 4),
+        boolean gen = getIntent().getBooleanExtra("gen", false);
+        // Bilineal: se genera y dibuja a resolución de origen y estira el compositor.
+        // Sin generación ni contador, no queda nada que hacer en el medio.
+        boolean compositorScales = mode == ScalerRenderer.MODE_BILINEAR;
+        passthrough = compositorScales && !gen && !showStats;
+        renderer = new ScalerRenderer(srcW, srcH, mode, 0.25f,
+                gen, target, getIntent().getIntExtra("mult", 4),
                 getIntent().getBooleanExtra("fgq", false), showStats, outMode.getRefreshRate(), this);
         SurfaceView screen = new SurfaceView(this);
         screen.getHolder().addCallback(this);
+        if (compositorScales) screen.getHolder().setFixedSize(srcW, srcH);
+        if (passthrough) screen.getHolder().setFormat(PixelFormat.RGBA_8888);
         screen.setOnTouchListener(this::onTouch);
         FrameLayout root = new FrameLayout(this);
         root.addView(screen);
@@ -107,6 +120,8 @@ public class ViewerActivity extends Activity implements ScalerRenderer.Callback,
             root.addView(stats, at);
         }
         setContentView(root);
+        // Los toques llegan apenas ocurren, sin agruparlos por vsync
+        screen.post(() -> screen.requestUnbufferedDispatch(InputDevice.SOURCE_CLASS_POINTER));
         renderer.start();
 
         if (Build.VERSION.SDK_INT >= 33) {
@@ -185,12 +200,37 @@ public class ViewerActivity extends Activity implements ScalerRenderer.Callback,
 
     @Override
     public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {
-        renderer.setWindow(holder.getSurface(), width, height);
+        if (!passthrough) {
+            renderer.setWindow(holder.getSurface(), width, height);
+            return;
+        }
+        screenSurface = holder.getSurface();
+        retarget();
+        maybeStart();
     }
 
     @Override
     public void surfaceDestroyed(SurfaceHolder holder) {
-        renderer.removeWindow();
+        if (!passthrough) {
+            renderer.removeWindow();
+            return;
+        }
+        screenSurface = null;
+        retarget(); // el juego vuelve a dibujar en la superficie interna, que lo descarta
+    }
+
+    /** Destino de la pantalla virtual: la superficie visible en paso directo, si no la del renderer. */
+    private Surface target() {
+        return screenSurface != null ? screenSurface : srcSurface;
+    }
+
+    private void retarget() {
+        if (svc == null || displayId < 0) return;
+        try {
+            svc.setSurface(target());
+        } catch (RemoteException | RuntimeException e) {
+            Log.w("MIRAGE", "No se pudo cambiar el destino de la pantalla", e);
+        }
     }
 
     /** Se llama desde el hilo GL. */
@@ -216,7 +256,7 @@ public class ViewerActivity extends Activity implements ScalerRenderer.Callback,
         if (displayId >= 0 || srcSurface == null || svc == null) return;
         int dpi = Math.max(60, Math.round(getResources().getDisplayMetrics().densityDpi * scale));
         try {
-            displayId = svc.createDisplay(srcW, srcH, dpi, srcSurface);
+            displayId = svc.createDisplay(srcW, srcH, dpi, target());
         } catch (Exception e) {
             Toast.makeText(this, Idioma.t("No se pudo crear la pantalla virtual: ") + e, Toast.LENGTH_LONG).show();
             finish();

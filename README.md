@@ -31,7 +31,7 @@ visuales. Conviene probar las opciones y quedarse con las que mejor se vean.
 ## Tecnologías
 
 - **SIFG** (Smooth Interpolation and Frame Generation): algoritmo propio de generación de fotogramas.
-- **AMD FidelityFX Super Resolution (FSR):** reescalado de imagen.
+- **AMD FidelityFX Super Resolution (FSR):** reescalado de imagen, portado a media precisión para GPU Mali.
 
 ## Cómo se usa
 
