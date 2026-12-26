@@ -1,0 +1,41 @@
+#include <jni.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <EGL/egl.h>
+#include <EGL/eglext.h>
+#include <GLES3/gl31.h>
+
+/* Contexto OpenGL ES 3.1 sin ventana (Mesa). */
+JNIEXPORT jboolean JNICALL Java_com_lexus_m_i_r_a_g_e_Bench_context(JNIEnv *e, jclass k) {
+    EGLDisplay d = eglGetPlatformDisplay(EGL_PLATFORM_SURFACELESS_MESA, EGL_DEFAULT_DISPLAY, 0);
+    if (!eglInitialize(d, 0, 0)) return 0;
+    eglBindAPI(EGL_OPENGL_ES_API);
+    EGLint cfg[] = {EGL_SURFACE_TYPE, 0, EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT, EGL_NONE};
+    EGLConfig c; EGLint n;
+    eglChooseConfig(d, cfg, &c, 1, &n);
+    EGLint att[] = {EGL_CONTEXT_MAJOR_VERSION, 3, EGL_CONTEXT_MINOR_VERSION, 1, EGL_NONE};
+    EGLContext x = eglCreateContext(d, n ? c : EGL_NO_CONFIG_KHR, EGL_NO_CONTEXT, att);
+    if (!x || !eglMakeCurrent(d, EGL_NO_SURFACE, EGL_NO_SURFACE, x)) return 0;
+    GLuint vao; glGenVertexArrays(1, &vao); glBindVertexArray(vao);
+    return 1;
+}
+/* Sube una imagen RGBA y lee un framebuffer. */
+JNIEXPORT void JNICALL Java_com_lexus_m_i_r_a_g_e_Bench_upload(JNIEnv *e, jclass k, jint tex, jint w, jint h, jbyteArray a) {
+    jbyte *p = (*e)->GetByteArrayElements(e, a, 0);
+    glBindTexture(GL_TEXTURE_2D, tex);
+    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, p);
+    (*e)->ReleaseByteArrayElements(e, a, p, JNI_ABORT);
+}
+JNIEXPORT void JNICALL Java_com_lexus_m_i_r_a_g_e_Bench_read(JNIEnv *e, jclass k, jint fbo, jint w, jint h, jbyteArray a) {
+    jbyte *p = (*e)->GetByteArrayElements(e, a, 0);
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+    glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, p);
+    (*e)->ReleaseByteArrayElements(e, a, p, 0);
+}
+JNIEXPORT void JNICALL Java_com_lexus_m_i_r_a_g_e_Bench_readf(JNIEnv *e, jclass k, jint fbo, jint w, jint h, jfloatArray a) {
+    jfloat *p = (*e)->GetFloatArrayElements(e, a, 0);
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+    glReadPixels(0, 0, w, h, GL_RGBA, GL_FLOAT, p);
+    (*e)->ReleaseFloatArrayElements(e, a, p, 0);
+}
+JNIEXPORT jint JNICALL Java_com_lexus_m_i_r_a_g_e_Bench_glError(JNIEnv *e, jclass k) { return glGetError(); }

@@ -32,7 +32,7 @@ public class MainActivity extends Activity {
     private SharedPreferences prefs;
     private App app;
     private int scale, target, maxHz; // target 0 = adaptativo
-    private boolean land, picking, showFps, bilinear, easu, rcas, fg, lite, genFirst;
+    private boolean land, picking, showFps, bilinear, easu, rcas, fg, fg11, hint, lite, genFirst;
     private Ui ui;
 
     private final Shizuku.OnRequestPermissionResultListener perm = (c, r) -> redraw();
@@ -57,6 +57,8 @@ public class MainActivity extends Activity {
         int gen = prefs.getInt("gen", prefs.getInt("fgm", 0) == 0 ? 0 : 1);
         fg = prefs.getBoolean("fg", gen != 0);
         lite = prefs.getBoolean("lite", false);
+        fg11 = prefs.getBoolean("v11", false);
+        hint = prefs.getBoolean("hint", false);
         genFirst = prefs.getBoolean("genfirst", false);
         maxHz = Math.max(MIN_TARGET + 5, maxRefresh());
         target = Math.min(maxHz, prefs.getInt("tgt", gen == 2 ? prefs.getInt("target", 90) : 0));
@@ -117,14 +119,15 @@ public class MainActivity extends Activity {
         App a = app;
         prefs.edit().putInt("scale", scale).putBoolean("land", land).putBoolean("fps", showFps)
                 .putBoolean("bil", bilinear).putBoolean("easu", easu).putBoolean("rcas", rcas)
-                .putBoolean("fg", fg).putBoolean("lite", lite).putInt("tgt", target).putBoolean("genfirst", genFirst)
+                .putBoolean("fg", fg).putBoolean("lite", lite).putBoolean("v11", fg11).putBoolean("hint", hint).putInt("tgt", target).putBoolean("genfirst", genFirst)
                 .putString("comp", a.comp).apply();
         startActivity(new Intent(this, ViewerActivity.class)
                 .putExtra("pkg", a.pkg).putExtra("comp", a.comp)
                 .putExtra("scale", bilinear || easu ? scale / 100f : 1f) // sin escalador, 100 %
                 .putExtra("easu", easu).putExtra("rcas", rcas)
                 .putExtra("land", land)
-                .putExtra("gen", fg || lite).putExtra("lite", lite).putExtra("genfirst", genFirst)
+                .putExtra("gen", fg || fg11 || lite).putExtra("lite", lite)
+                .putExtra("v11", fg11).putExtra("hint", hint).putExtra("genfirst", genFirst)
                 .putExtra("target", target)
                 .putExtra("fps", showFps));
     }
@@ -440,7 +443,10 @@ public class MainActivity extends Activity {
             // Encabezado: nombre e idioma
             y += 12 * d;
             text(c, NOMBRE, left, y + 33 * d, 30, TEXT, true);
-            RectF flag = new RectF(left + width - 44 * d, y, left + width, y + 44 * d);
+            RectF fire = new RectF(left + width - 38 * d, y + 3 * d, left + width, y + 41 * d);
+            drawFire(c, fire);
+            hit(fire, () -> startActivity(new Intent(MainActivity.this, BenchActivity.class).putExtra("land", land)));
+            RectF flag = new RectF(fire.left - 54 * d, y, fire.left - 10 * d, y + 44 * d);
             p.setColor(LINE);
             c.drawOval(flag, p);
             font(22, false);
@@ -469,12 +475,14 @@ public class MainActivity extends Activity {
 
             card(c, () -> {
                 heading(c, Idioma.t("Fotogramas"));
-                toggle(c, "SIFG v1.0", fg, () -> { fg = !fg; if (fg) lite = false; });
-                toggle(c, "SIFG Lite", lite, () -> { lite = !lite; if (lite) fg = false; });
+                toggle(c, "SIFG v1.0", fg, () -> { fg = !fg; if (fg) lite = fg11 = false; });
+                toggle(c, "SIFG v1.1", fg11, () -> { fg11 = !fg11; if (fg11) lite = fg = false; });
+                toggle(c, "SIFG Lite", lite, () -> { lite = !lite; if (lite) fg = fg11 = false; });
+                if (fg11) toggle(c, Idioma.t("Pista del dedo (experimental)"), hint, () -> hint = !hint);
                 label(c, target == 0 ? Idioma.t("Adaptativo")
                         : String.format(Locale.US, Idioma.t("Objetivo: %d fps"), target));
                 float at = target == 0 ? 0 : ((target - MIN_TARGET + 4) / 5 + 1) / (float) (targetSteps() + 1);
-                slider(c, fpsSlider, at, fg || lite);
+                slider(c, fpsSlider, at, fg || fg11 || lite);
                 toggle(c, Idioma.t("Generar antes de reescalar"), genFirst, () -> {
                     genFirst = !genFirst;
                     if (genFirst) Toast.makeText(MainActivity.this,
@@ -494,6 +502,24 @@ public class MainActivity extends Activity {
                         + (scaled ? scale + " % " + Idioma.t("por eje") : "100 %"));
                 slider(c, resSlider, scaled ? (scale - 30) / 70f : 1f, scaled);
             });
+        }
+
+        /** Botón del benchmark: un fuego rojo sobre un círculo negro. */
+        private void drawFire(Canvas c, RectF r) {
+            p.setColor(Color.BLACK);
+            c.drawOval(r, p);
+            float w = r.width(), x = r.left, t = r.top;
+            Path f = new Path();
+            f.moveTo(x + 0.53f * w, t + 0.15f * w);
+            f.cubicTo(x + 0.55f * w, t + 0.32f * w, x + 0.77f * w, t + 0.40f * w, x + 0.76f * w, t + 0.60f * w);
+            f.cubicTo(x + 0.76f * w, t + 0.75f * w, x + 0.65f * w, t + 0.84f * w, x + 0.50f * w, t + 0.84f * w);
+            f.cubicTo(x + 0.35f * w, t + 0.84f * w, x + 0.24f * w, t + 0.74f * w, x + 0.24f * w, t + 0.60f * w);
+            f.cubicTo(x + 0.24f * w, t + 0.50f * w, x + 0.29f * w, t + 0.43f * w, x + 0.34f * w, t + 0.38f * w);
+            f.cubicTo(x + 0.35f * w, t + 0.46f * w, x + 0.38f * w, t + 0.50f * w, x + 0.43f * w, t + 0.51f * w);
+            f.cubicTo(x + 0.41f * w, t + 0.37f * w, x + 0.45f * w, t + 0.24f * w, x + 0.53f * w, t + 0.15f * w);
+            f.close();
+            p.setColor(0xFFFF2D20);
+            c.drawPath(f, p);
         }
 
         /** Botón fijo abajo: se puede iniciar sin recorrer toda la pantalla. */

@@ -37,5 +37,10 @@
             android:name=".ViewerActivity"
             android:exported="false"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|density" />
+
+        <activity
+            android:name=".BenchActivity"
+            android:exported="false"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|density" />
     </application>
 </manifest>

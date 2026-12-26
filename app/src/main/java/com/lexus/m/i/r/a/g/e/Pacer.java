@@ -39,6 +39,12 @@ final class Pacer {
     private boolean running, flowing;
     private long slack, starved; // margen extra aprendido cuando un frame llega tarde
 
+    // Solo para modelos que saben continuar el movimiento (SIFG 1.1)
+    private boolean extrapolate;
+    private long span;    // duración del último par
+    private long stalled; // cuánto hace que se está esperando el frame siguiente
+    private int cap = Integer.MAX_VALUE; // tope de multiplicador puesto por el presupuesto de GPU
+
     Pacer(int capacity, int targetFps, int maxMult) {
         this.targetFps = targetFps;
         this.maxMult = maxMult;
@@ -60,7 +66,8 @@ final class Pacer {
             // El reloj se quedó esperando este frame: desde ahora, un poco más de margen
             if (flowing && starved > 0 && gap < 2 * period) slack = Math.min(slack + starved, period / 2);
         }
-        starved = 0;
+        starved = stalled = 0;
+        if (lastTime != 0 && gap > 0 && gap <= PAUSE_NS) span = gap;
         lastTime = time;
         slots[size] = slot;
         times[size] = time;
@@ -89,6 +96,7 @@ final class Pacer {
         if (targetFps > 0) {
             // Objetivo: esos fps (o los del panel, si no llega), vaya a lo que vaya el juego
             fps = Math.min(targetFps, panel);
+            if (cap < Integer.MAX_VALUE) fps = Math.min(fps, cap * 1e9 / average);
             want = fps * average / 1e9 > (interpolating ? 1.07 : 1.15);
         } else {
             // Adaptativo: tantas veces el juego como entren en el panel, con histéresis
@@ -96,7 +104,7 @@ final class Pacer {
             int up = (int) Math.floor(ratio + 0.25), down = (int) Math.floor(ratio + 0.5);
             if (up > mult) mult = up;
             else if (down < mult) mult = down;
-            mult = Math.max(1, Math.min(maxMult, mult));
+            mult = Math.max(1, Math.min(Math.min(maxMult, cap), mult));
             fps = Math.min(mult * 1e9 / average, panel);
             want = mult > 1;
         }
@@ -140,9 +148,14 @@ final class Pacer {
                 next += Math.max(-delta / 10, Math.min(delta / 10, excess / 8));
             }
             long newest = times[size - 1];
-            if (next > newest) { // el frame siguiente no llegó: esperarlo, sin saltar después
-                starved += Math.min(delta, next - newest);
-                next = newest;
+            if (next > newest) { // el frame siguiente no llegó
+                stalled += delta;
+                // Se puede seguir un poco con la cámara; pasado eso, esperar sin saltar después
+                long limit = newest + (extrapolate && flowing ? period * 35 / 100 : 0);
+                if (next > limit) {
+                    starved += Math.min(delta, next - limit);
+                    next = limit;
+                }
             }
             clock = Math.max(clock, next);
         }
@@ -161,6 +174,23 @@ final class Pacer {
         if (size < 2) return 0;
         double t = (clock - times[0]) / (double) (times[1] - times[0]);
         return t < 0.06 ? 0 : t > 0.94 ? 1 : (float) t;
+    }
+
+    /** Cuánto se pasó del último frame, en pares: 0 si no hay que extrapolar. */
+    float ahead() {
+        // Si la espera ya es de más de un frame, el juego paró: volver a la imagen real
+        if (!extrapolate || size != 1 || span == 0 || clock <= times[0] || stalled > period) return 0;
+        float a = (float) ((clock - times[0]) / (double) span);
+        return a < 0.06f ? 0 : Math.min(a, 0.35f);
+    }
+
+    void extrapolation(boolean on) {
+        extrapolate = on;
+    }
+
+    /** Tope de multiplicador: mejor un x2 parejo que un x3 que saltea. */
+    void limit(int mult) {
+        cap = mult;
     }
 
     /** Se presentó la imagen de este vsync. */
@@ -201,7 +231,7 @@ final class Pacer {
         mult = 1;
         doubts = 0;
         credit = 0;
-        slack = starved = 0;
+        slack = starved = stalled = span = 0;
     }
 
     int size() { return size; }

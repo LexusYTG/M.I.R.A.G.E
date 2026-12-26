@@ -13,7 +13,7 @@ import java.nio.ByteBuffer;
  * Por cada intermedio: de qué frame real sale cada píxel, y mezcla a resolución completa.
  * Los shaders están al final de este archivo. Todos los métodos corren en el hilo GL.
  */
-final class SIFG {
+final class SIFG implements Generator {
 
     /** Frames que se conservan: el par que se muestra, el siguiente ya listo y el que está llegando. */
     static final int SLOTS = 4;
@@ -111,7 +111,8 @@ final class SIFG {
     }
 
     /** Pirámide de luma del frame recién copiado en {@code color}. */
-    void pyramid(int slot, int color) {
+    @Override
+    public void pyramid(int slot, int color) {
         GLES30.glUseProgram(pLuma);
         for (int k = 1; k <= (lite ? 1 : COARSEST); k++) { // Lite: solo para detectar repetidos
             Gl.pass(luma[slot][k]);
@@ -127,7 +128,8 @@ final class SIFG {
      * así que hay que reconocerlas. Acá solo se lanza la comparación; el resultado se lee después
      * con {@link #pollDiff}, sin frenar nunca al hilo que presenta.
      */
-    void beginDiff(int slot, int reference) {
+    @Override
+    public void beginDiff(int slot, int reference) {
         GLES30.glUseProgram(pDiff);
         Gl.pass(diff);
         Gl.texture(0, luma[slot][1].tex);
@@ -144,7 +146,8 @@ final class SIFG {
     }
 
     /** Resultado de {@link #beginDiff}: -1 la GPU no terminó, 0 imagen nueva, 1 repetida. */
-    int pollDiff(int slot) {
+    @Override
+    public int pollDiff(int slot) {
         int state = GLES30.glClientWaitSync(fence[slot], GLES30.GL_SYNC_FLUSH_COMMANDS_BIT, 0);
         if (state == GLES30.GL_TIMEOUT_EXPIRED) return -1;
         if (state == GLES30.GL_WAIT_FAILED) return 0;
@@ -168,7 +171,8 @@ final class SIFG {
     }
 
     /** Movimiento entre dos frames. Las pirámides de ambos ya tienen que estar hechas. */
-    void estimate(int prev, int cur, int prevColor, int curColor) {
+    @Override
+    public void estimate(int prev, int cur, int prevColor, int curColor) {
         if (lite) return;
         int next = 1 - fieldSet;
         float mapX = lw[finest] / (gw[finest] * 4f), mapY = lh[finest] / (gh[finest] * 4f);
@@ -233,7 +237,8 @@ final class SIFG {
     }
 
     /** Descarta la historia temporal (pausa, o no se está generando). */
-    void reset() {
+    @Override
+    public void reset() {
         if (!history) return;
         history = false;
         clear(hud[hudSet]);
@@ -244,7 +249,8 @@ final class SIFG {
      * o del anterior a ese si {@code older} (así el par siguiente se puede estimar por adelantado).
      * Las imágenes pueden tener cualquier resolución.
      */
-    void interpolate(float t, int prevImage, int curImage, int fbo, int w, int h, boolean older) {
+    @Override
+    public void interpolate(float t, int prevImage, int curImage, int fbo, int w, int h, boolean older) {
         if (lite) { // el anterior translúcido sobre el actual
             GLES30.glUseProgram(pBlend);
             Gl.pass(fbo, w, h);
@@ -493,7 +499,19 @@ void main() {
     vec2 v = med3(max(max(lo[0], lo[1]), lo[2]),
                   med3(md[0], md[1], md[2]),
                   min(min(hi[0], hi[1]), hi[2]));
-    fragColor = vec4(v, texelFetch(uTex, p, 0).zw);
+    // El error tiene que ser el del vector que sale: el del vecino que mas se le parece
+    vec2 zw = texelFetch(uTex, p, 0).zw;
+    float near = distance(texelFetch(uTex, p, 0).xy, v);
+    for (int y = -1; y <= 1; y++) {
+        for (int x = -1; x <= 1; x++) {
+            vec4 n = texelFetch(uTex, clamp(p + ivec2(x, y), ivec2(0), last), 0);
+            if (distance(n.xy, v) < near - 0.01) {
+                near = distance(n.xy, v);
+                zw = n.zw;
+            }
+        }
+    }
+    fragColor = vec4(v, zw);
 }
 """;
 
@@ -530,7 +548,9 @@ void main() {
             float yc = luma(c);
             float right = luma(texelFetch(uCur, min(s + ivec2(1, 0), last), 0).rgb);
             float up = luma(texelFetch(uCur, min(s + ivec2(0, 1), last), 0).rgb);
-            if (max(abs(yc - right), abs(yc - up)) > 0.1) found = 1.0;
+            float left = luma(texelFetch(uCur, max(s - ivec2(1, 0), ivec2(0)), 0).rgb);
+            float down = luma(texelFetch(uCur, max(s - ivec2(0, 1), ivec2(0)), 0).rgb);
+            if (max(max(abs(yc - right), abs(yc - up)), max(abs(yc - left), abs(yc - down))) > 0.1) found = 1.0;
         }
     }
     float before = textureLod(uHistory, gl_FragCoord.xy / uSize, 0.0).r;

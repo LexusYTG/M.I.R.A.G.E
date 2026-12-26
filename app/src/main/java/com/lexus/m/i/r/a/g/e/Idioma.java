@@ -46,6 +46,15 @@ final class Idioma {
         add("Visible", "Visible", "Visível", "An", "Виден", "显示", "दिखाएँ");
         add("Generar antes de reescalar", "Generate before upscaling", "Gerar antes de redimensionar", "Vor dem Hochskalieren erzeugen", "Генерация до масштабирования", "放大前生成帧", "अपस्केलिंग से पहले जनरेट करें");
         add("No se recomienda usar con EASU", "Not recommended with EASU", "Não recomendado com EASU", "Mit EASU nicht empfohlen", "Не рекомендуется с EASU", "不建议与 EASU 一起使用", "EASU के साथ इस्तेमाल की सलाह नहीं दी जाती");
+        add("Pista del dedo (experimental)", "Finger hint (experimental)", "Pista do dedo (experimental)", "Finger-Hinweis (experimentell)", "Подсказка пальца (эксперимент)", "手指提示（实验性）", "उंगली का संकेत (प्रायोगिक)");
+        add("Sin generación", "No generation", "Sem geração", "Ohne Erzeugung", "Без генерации", "不生成帧", "बिना जनरेशन");
+        add("Todas las combinaciones", "All combinations", "Todas as combinações", "Alle Kombinationen", "Все комбинации", "所有组合", "सभी संयोजन");
+        add("Detener", "Stop", "Parar", "Stopp", "Стоп", "停止", "रोकें");
+        add("Copiar resultados", "Copy results", "Copiar resultados", "Ergebnisse kopieren", "Копировать результаты", "复制结果", "नतीजे कॉपी करें");
+        add("Copiado", "Copied", "Copiado", "Kopiert", "Скопировано", "已复制", "कॉपी हो गया");
+        add("Techo de procesamiento: sin juego ni vsync.", "Processing ceiling: no game, no vsync.", "Teto de processamento: sem jogo nem vsync.", "Verarbeitungsgrenze: ohne Spiel und VSync.", "Предел обработки: без игры и vsync.", "处理上限：不含游戏和垂直同步。", "प्रोसेसिंग की सीमा: बिना गेम और vsync के।");
+        add("Generando se mide x2: la mitad son frames del juego.", "Generation is measured at x2: half are game frames.", "A geração é medida em x2: metade são quadros do jogo.", "Erzeugung wird mit x2 gemessen: die Hälfte sind Spielbilder.", "Генерация измеряется при x2: половина — кадры игры.", "生成按 x2 测量：一半是游戏帧。", "जनरेशन x2 पर मापा जाता है: आधे गेम के फ़्रेम हैं।");
+        add("Bilineal sale en la resolución de render.", "Bilinear outputs at render resolution.", "Bilinear sai na resolução de renderização.", "Bilinear gibt in Renderauflösung aus.", "Билинейный выводит в разрешении рендера.", "双线性按渲染分辨率输出。", "बाइलीनियर रेंडर रिज़ॉल्यूशन पर आउटपुट देता है।");
         add("Iniciar", "Start", "Iniciar", "Starten", "Старт", "开始", "शुरू करें");
         add("Falló un filtro de video", "A video filter failed", "Um filtro de vídeo falhou", "Ein Videofilter ist fehlgeschlagen", "Сбой видеофильтра", "视频滤镜出错", "वीडियो फ़िल्टर विफल हुआ");
         add("No se pudo crear la pantalla virtual: ", "Could not create the virtual display: ", "Não foi possível criar a tela virtual: ", "Virtuelles Display konnte nicht erstellt werden: ", "Не удалось создать виртуальный экран: ", "无法创建虚拟屏幕：", "वर्चुअल डिस्प्ले नहीं बन सका: ");

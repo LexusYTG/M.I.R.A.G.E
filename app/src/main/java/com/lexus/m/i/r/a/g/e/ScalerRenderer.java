@@ -54,6 +54,7 @@ final class ScalerRenderer implements SurfaceTexture.OnFrameAvailableListener, C
     private final int srcW, srcH;
     private final float sharpStops;
     private final boolean generate, genFirst, highQuality, lite, showStats;
+    private final boolean v11, fingerHint; // SIFG 1.1 y su pista experimental
     private final int targetFps; // 0 = adaptativo
     private final Callback cb;
     private final HandlerThread thread = new HandlerThread("gamescaler-gl", Process.THREAD_PRIORITY_URGENT_DISPLAY);
@@ -61,7 +62,14 @@ final class ScalerRenderer implements SurfaceTexture.OnFrameAvailableListener, C
     private final Runnable consume = this::consumeFrame;
     private final float[] stm = new float[16];
     private boolean useEasu, useRcas;
-    private SIFG fg;
+    private Generator fg;
+    // Presupuesto de GPU (solo SIFG 1.1)
+    private final Budget budget;
+    private long budgetStart;
+    private int due, skipped;
+    // Arrastre acumulado del dedo, en píxeles de origen, y cuánto llevaba al copiar cada frame
+    private float fingerX, fingerY;
+    private final float[] fingerAtX = new float[SLOTS], fingerAtY = new float[SLOTS];
     private final Pacer pacer;
 
     private EGLDisplay display = EGL14.EGL_NO_DISPLAY;
@@ -107,7 +115,8 @@ final class ScalerRenderer implements SurfaceTexture.OnFrameAvailableListener, C
     private int realCount, outCount;
 
     ScalerRenderer(int srcW, int srcH, boolean easu, boolean rcas, float sharpStops, boolean generate,
-                   boolean genFirst, int targetFps, int maxMult, boolean highQuality, boolean lite, boolean showStats, float hz, Callback cb) {
+                   boolean genFirst, int targetFps, int maxMult, boolean highQuality, boolean lite, boolean v11, boolean fingerHint, boolean showStats,
+                   float hz, Callback cb) {
         this.srcW = srcW;
         this.srcH = srcH;
         useEasu = easu;
@@ -118,6 +127,9 @@ final class ScalerRenderer implements SurfaceTexture.OnFrameAvailableListener, C
         this.targetFps = targetFps;
         this.highQuality = highQuality;
         this.lite = lite;
+        this.v11 = v11 && !lite;
+        this.fingerHint = fingerHint;
+        budget = new Budget(maxMult);
         this.showStats = showStats;
         this.vsync = (long) (1e9 / hz);
         this.cb = cb;
@@ -130,6 +142,15 @@ final class ScalerRenderer implements SurfaceTexture.OnFrameAvailableListener, C
         thread.start();
         handler = new Handler(thread.getLooper());
         handler.post(this::init);
+    }
+
+    /** Arrastre del dedo que mueve la cámara, en píxeles de origen. */
+    void touch(float dx, float dy) {
+        if (!v11 || !fingerHint) return;
+        handler.post(() -> {
+            fingerX += dx;
+            fingerY += dy;
+        });
     }
 
     void setWindow(Surface surface, int w, int h) {
@@ -245,7 +266,8 @@ final class ScalerRenderer implements SurfaceTexture.OnFrameAvailableListener, C
         }
         if (generate) {
             try {
-                fg = new SIFG(srcW, srcH, highQuality, lite);
+                fg = v11 ? new SIFG11(srcW, srcH) : new SIFG(srcW, srcH, highQuality, lite);
+                pacer.extrapolation(fg.extrapolates());
                 if (genFirst && filtering()) mid = Gl.target(srcW, srcH, GLES30.GL_RGBA8, GLES30.GL_LINEAR, 1);
             } catch (RuntimeException e) {
                 Log.e(TAG, "Falló la generación de fotogramas", e);
@@ -375,6 +397,8 @@ final class ScalerRenderer implements SurfaceTexture.OnFrameAvailableListener, C
                 compared[slot] = ref >= 0;
                 if (compared[slot]) fg.beginDiff(slot, ref);
                 stamp[slot] = producedAt(arrival);
+                fingerAtX[slot] = fingerX;
+                fingerAtY[slot] = fingerY;
                 asked[slot] = arrival;
                 checking[slot] = true;
                 checks[nChecks++] = slot;
@@ -461,14 +485,20 @@ final class ScalerRenderer implements SurfaceTexture.OnFrameAvailableListener, C
 
         if (fg != null) resolveChecks();
         if (fg != null && pacer.interpolating()) {
-            if (pacer.advance(frameTime, delta, vsync) && gpuFree()) {
-                present();
-                pacer.presented(vsync);
+            if (pacer.advance(frameTime, delta, vsync)) {
+                due++;
+                if (gpuFree()) {
+                    present();
+                    pacer.presented(vsync);
+                } else {
+                    skipped++;
+                }
             }
             prepareAhead();
         } else if (waiting >= 0 && gpuFree()) {
             showDirect(waiting);
         }
+        govern();
         report();
 
         // Se sigue mientras quede algo por hacer o el juego esté dibujando
@@ -477,8 +507,32 @@ final class ScalerRenderer implements SurfaceTexture.OnFrameAvailableListener, C
         if (unfinished || nVsyncs < vsyncs.length || System.nanoTime() - arrival < Pacer.PAUSE_NS) tick();
     }
 
+    /** Cada medio segundo: ajusta la finura de SIFG 1.1 y el tope del multiplicador. */
+    private void govern() {
+        if (!(fg instanceof SIFG11 model)) return;
+        long now = System.nanoTime();
+        if (now - budgetStart < STATS_NS) return;
+        long gpu = model.takeGpuNs();
+        if (budgetStart != 0 && now - budgetStart < 2 * STATS_NS) {
+            budget.window(gpu, now - budgetStart, due, skipped);
+            model.quality(budget.level());
+            pacer.limit(budget.cap());
+        }
+        budgetStart = now;
+        due = skipped = 0;
+    }
+
     /** Dibuja lo que marca el reloj: un frame real o uno generado entre los dos más viejos. */
     private void present() {
+        float a = pacer.ahead();
+        if (a > 0 && (pacer.seq(0) == estSeq || pacer.seq(0) == prevSeq)) {
+            double beyond = (double) pacer.seq(0) + a;
+            if (beyond != shown) {
+                shown = beyond;
+                showAhead(a, pacer.seq(0) == prevSeq);
+            }
+            return;
+        }
         float t = pacer.phase();
         double what = (double) pacer.seq(0) + t; // en float se perdería precisión
         if (what == shown) return; // ya está en pantalla
@@ -508,6 +562,7 @@ final class ScalerRenderer implements SurfaceTexture.OnFrameAvailableListener, C
     private boolean motion(int a, int b, long seq) {
         if (seq == estSeq) return false;
         if (seq == prevSeq) return true;
+        if (v11 && fingerHint) fg.finger(fingerAtX[b] - fingerAtX[a], fingerAtY[b] - fingerAtY[a]);
         fg.estimate(a, b, low[a].tex, low[b].tex);
         prevSeq = estSeq;
         estSeq = seq;
@@ -584,6 +639,18 @@ final class ScalerRenderer implements SurfaceTexture.OnFrameAvailableListener, C
             filter(mid.tex, 0);
         } else {                       // reescalar (una vez por frame real) y después generar
             fg.interpolate(t, image(a), image(b), 0, outW, outH, older);
+        }
+        swap();
+    }
+
+    /** El frame siguiente no llegó: se continúa el movimiento de cámara desde el actual. */
+    private void showAhead(float alpha, boolean older) {
+        int slot = pacer.slot(0);
+        if (genFirst && filtering()) {
+            fg.extrapolate(alpha, low[slot].tex, mid.fbo, srcW, srcH, older);
+            filter(mid.tex, 0);
+        } else {
+            fg.extrapolate(alpha, image(slot), 0, outW, outH, older);
         }
         swap();
     }

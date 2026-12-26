@@ -10,6 +10,8 @@ import android.content.ComponentName;
 import android.content.ServiceConnection;
 import android.graphics.Matrix;
 import android.graphics.PixelFormat;
+import android.graphics.PointF;
+import android.util.SparseArray;
 import android.graphics.Rect;
 import android.hardware.display.DisplayManager;
 import android.os.Bundle;
@@ -100,7 +102,9 @@ public class ViewerActivity extends Activity implements ScalerRenderer.Callback,
         passthrough = compositorScales && !rcas && !gen && !showStats;
         renderer = new ScalerRenderer(srcW, srcH, easu, rcas, 0.25f,
                 gen, getIntent().getBooleanExtra("genfirst", false), target, getIntent().getIntExtra("mult", 4),
-                getIntent().getBooleanExtra("fgq", false), getIntent().getBooleanExtra("lite", false), showStats, outMode.getRefreshRate(), this);
+                getIntent().getBooleanExtra("fgq", false), getIntent().getBooleanExtra("lite", false),
+                getIntent().getBooleanExtra("v11", false), getIntent().getBooleanExtra("hint", false),
+                showStats, outMode.getRefreshRate(), this);
         SurfaceView screen = new SurfaceView(this);
         screen.getHolder().addCallback(this);
         if (compositorScales) screen.getHolder().setFixedSize(srcW, srcH);
@@ -277,8 +281,33 @@ public class ViewerActivity extends Activity implements ScalerRenderer.Callback,
         }).start();
     }
 
+    /** Dedos que arrastran en la mitad derecha, donde casi todos los juegos giran la cámara. */
+    private final SparseArray<PointF> look = new SparseArray<>();
+
+    private void trackLook(View v, MotionEvent ev) {
+        int action = ev.getActionMasked(), i = ev.getActionIndex();
+        if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_POINTER_DOWN) {
+            if (ev.getX(i) > v.getWidth() / 2f) look.put(ev.getPointerId(i), new PointF(ev.getX(i), ev.getY(i)));
+        } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+            look.clear();
+        } else if (action == MotionEvent.ACTION_POINTER_UP) {
+            look.remove(ev.getPointerId(i));
+        } else if (action == MotionEvent.ACTION_MOVE) {
+            float dx = 0, dy = 0;
+            for (int p = 0; p < ev.getPointerCount(); p++) {
+                PointF last = look.get(ev.getPointerId(p));
+                if (last == null) continue;
+                dx += ev.getX(p) - last.x;
+                dy += ev.getY(p) - last.y;
+                last.set(ev.getX(p), ev.getY(p));
+            }
+            if (dx != 0 || dy != 0) renderer.touch(dx * srcW / v.getWidth(), dy * srcH / v.getHeight());
+        }
+    }
+
     private boolean onTouch(View v, MotionEvent ev) {
         if (svc == null || displayId < 0 || v.getWidth() == 0 || v.getHeight() == 0) return true;
+        trackLook(v, ev);
         MotionEvent c = MotionEvent.obtain(ev);
         Matrix m = new Matrix();
         m.setScale((float) srcW / v.getWidth(), (float) srcH / v.getHeight());
