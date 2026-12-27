@@ -59,6 +59,7 @@ public class BenchActivity extends Activity {
     private final List<Result> results = new ArrayList<>(); // solo se toca en el hilo de la UI
     private SharedPreferences prefs;
     private int scale, fullW, fullH;
+    private int mult = 2;
     private boolean easu, rcas, all;
     private volatile Thread worker;
     private volatile boolean cancel;
@@ -76,6 +77,7 @@ public class BenchActivity extends Activity {
         easu = prefs.getBoolean("easu", true);
         rcas = prefs.getBoolean("rcas", true);
         all = prefs.getBoolean("all", false);
+        mult = prefs.getInt("mult", 2);
         Rect r = getSystemService(WindowManager.class).getMaximumWindowMetrics().getBounds();
         boolean land = getIntent().getBooleanExtra("land", true);
         int shortSide = Math.min(r.width(), r.height()), longSide = Math.max(r.width(), r.height());
@@ -96,7 +98,7 @@ public class BenchActivity extends Activity {
     protected void onStop() {
         cancel = true; // en segundo plano las medidas no sirven
         prefs.edit().putInt("scale", scale).putBoolean("easu", easu).putBoolean("rcas", rcas)
-                .putBoolean("all", all).apply();
+                .putBoolean("all", all).putInt("mult", mult).apply();
         super.onStop();
     }
 
@@ -126,8 +128,8 @@ public class BenchActivity extends Activity {
         for (boolean[] c : combos) {
             // Sin EASU la salida queda en la resolución de render y estira el compositor, como en el visor
             int outW = c[0] ? fullW : srcW, outH = c[0] ? fullH : srcH;
-            rows.add(new Result(String.format(Locale.US, "%s%s · %d %% · %d×%d → %d×%d",
-                    c[0] ? "EASU" : Idioma.t("Bilineal"), c[1] ? " + RCAS" : "", pct, srcW, srcH, outW, outH)));
+            rows.add(new Result(String.format(Locale.US, "%s%s · %d %% · %d×%d → %d×%d · x%d",
+                    c[0] ? "EASU" : Idioma.t("Bilineal"), c[1] ? " + RCAS" : "", pct, srcW, srcH, outW, outH, mult)));
         }
         results.addAll(rows);
         worker = new Thread(() -> {
@@ -197,6 +199,7 @@ public class BenchActivity extends Activity {
         try {
             if (!EGL14.eglMakeCurrent(display, surface, surface, context)) throw new RuntimeException("EGL");
             BenchPipeline pipe = new BenchPipeline(srcW, srcH, outW, outH, easu, rcas, mode);
+            pipe.mult = mult;
             long[] flight = new long[2];
             EGL14.eglSwapInterval(display, 0);
             Runnable swap = () -> EGL14.eglSwapBuffers(display, surface);
@@ -399,6 +402,8 @@ public class BenchActivity extends Activity {
                     free && easu, () -> { easu = true; all = false; });
             option(c, row(48), "RCAS", free && rcas, () -> { rcas = !rcas; all = false; });
             option(c, row(48), Idioma.t("Todas las combinaciones"), all, () -> all = !all);
+            option(c, row(48), Idioma.t("Multiplicador") + ": x" + mult, mult > 2,
+                    () -> mult = mult == 4 ? 2 : mult + 1); // tocar recorre x2, x3, x4
 
             RectF label = row(20);
             text(c, Idioma.t("Resolución de render") + ": " + scale + " % · " + even(fullW * scale / 100f)

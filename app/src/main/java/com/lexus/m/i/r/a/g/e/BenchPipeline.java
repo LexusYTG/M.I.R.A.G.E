@@ -17,6 +17,7 @@ final class BenchPipeline {
     private final int pBlit;
     private int pEasu, pRcas;
     private Generator fg;
+    int mult = 2; // imágenes por cada frame del juego: 1 real y mult-1 generadas
     private long n;
 
     BenchPipeline(int srcW, int srcH, int outW, int outH, boolean easu, boolean rcas, int mode) {
@@ -55,8 +56,8 @@ final class BenchPipeline {
     }
 
     /**
-     * Un frame del juego, presentado en pantalla. Devuelve cuántas imágenes salieron (1, o 2
-     * generando).
+     * Un frame del juego, presentado en pantalla. Devuelve cuántas imágenes salieron (1, o el
+     * multiplicador generando).
      */
     int frame(Runnable present) {
         scene.render(n / 30f); // mismo movimiento por frame en todos los modos
@@ -76,9 +77,11 @@ final class BenchPipeline {
         int images = 1;
         if (n > 0) {
             fg.estimate(prev, slot, low[prev].tex, low[slot].tex);
-            fg.interpolate(0.5f, image(prev), image(slot), 0, outW, outH, false);
-            present.run();
-            images++;
+            for (int k = 1; k < mult; k++) { // el movimiento se estima una vez; cada imagen solo se arma
+                fg.interpolate(k / (float) mult, image(prev), image(slot), 0, outW, outH, false);
+                present.run();
+                images++;
+            }
         }
         draw(pBlit, image(slot), 0, outW, outH);
         present.run();
