@@ -31,7 +31,7 @@ visuales. Conviene probar las opciones y quedarse con las que mejor se vean.
 ## Tecnologías
 
 - **SIFG** (Smooth Interpolation and Frame Generation): algoritmo propio de generación de fotogramas.
-  Se puede elegir 1.0, 1.1 (cámara, objetos e interfaz por separado; más pesada) o Lite.
+  Se puede elegir 1.0 o Mini (la 1.0 analizando en chico). Aparte hay una mezcla simple de dos frames, que no es SIFG.
   El banco de pruebas está en [bench](bench/README.md).
 - **AMD FidelityFX Super Resolution (FSR):** reescalado de imagen, portado a media precisión para GPU Mali.
 

@@ -32,7 +32,7 @@ public class MainActivity extends Activity {
     private SharedPreferences prefs;
     private App app;
     private int scale, target, maxHz; // target 0 = adaptativo
-    private boolean land, picking, showFps, bilinear, easu, rcas, fg, fg11, hint, lite, genFirst;
+    private boolean land, picking, showFps, bilinear, easu, rcas, fg, mini, lite, genFirst;
     private Ui ui;
 
     private final Shizuku.OnRequestPermissionResultListener perm = (c, r) -> redraw();
@@ -57,8 +57,7 @@ public class MainActivity extends Activity {
         int gen = prefs.getInt("gen", prefs.getInt("fgm", 0) == 0 ? 0 : 1);
         fg = prefs.getBoolean("fg", gen != 0);
         lite = prefs.getBoolean("lite", false);
-        fg11 = prefs.getBoolean("v11", false);
-        hint = prefs.getBoolean("hint", false);
+        mini = prefs.getBoolean("mini", false);
         genFirst = prefs.getBoolean("genfirst", false);
         maxHz = Math.max(MIN_TARGET + 5, maxRefresh());
         target = Math.min(maxHz, prefs.getInt("tgt", gen == 2 ? prefs.getInt("target", 90) : 0));
@@ -119,15 +118,15 @@ public class MainActivity extends Activity {
         App a = app;
         prefs.edit().putInt("scale", scale).putBoolean("land", land).putBoolean("fps", showFps)
                 .putBoolean("bil", bilinear).putBoolean("easu", easu).putBoolean("rcas", rcas)
-                .putBoolean("fg", fg).putBoolean("lite", lite).putBoolean("v11", fg11).putBoolean("hint", hint).putInt("tgt", target).putBoolean("genfirst", genFirst)
+                .putBoolean("fg", fg).putBoolean("lite", lite).putBoolean("mini", mini).putInt("tgt", target).putBoolean("genfirst", genFirst)
                 .putString("comp", a.comp).apply();
         startActivity(new Intent(this, ViewerActivity.class)
                 .putExtra("pkg", a.pkg).putExtra("comp", a.comp)
                 .putExtra("scale", bilinear || easu ? scale / 100f : 1f) // sin escalador, 100 %
                 .putExtra("easu", easu).putExtra("rcas", rcas)
                 .putExtra("land", land)
-                .putExtra("gen", fg || fg11 || lite).putExtra("lite", lite)
-                .putExtra("v11", fg11).putExtra("hint", hint).putExtra("genfirst", genFirst)
+                .putExtra("gen", fg || mini || lite).putExtra("lite", lite)
+                .putExtra("mini", mini).putExtra("genfirst", genFirst)
                 .putExtra("target", target)
                 .putExtra("fps", showFps));
     }
@@ -475,14 +474,13 @@ public class MainActivity extends Activity {
 
             card(c, () -> {
                 heading(c, Idioma.t("Fotogramas"));
-                toggle(c, "SIFG v1.0", fg, () -> { fg = !fg; if (fg) lite = fg11 = false; });
-                toggle(c, "SIFG v1.1", fg11, () -> { fg11 = !fg11; if (fg11) lite = fg = false; });
-                toggle(c, "SIFG Lite", lite, () -> { lite = !lite; if (lite) fg = fg11 = false; });
-                if (fg11) toggle(c, Idioma.t("Pista del dedo (experimental)"), hint, () -> hint = !hint);
+                toggle(c, "SIFG v1.0", fg, () -> { fg = !fg; if (fg) lite = mini = false; });
+                toggle(c, "SIFG Mini", mini, () -> { mini = !mini; if (mini) lite = fg = false; });
+                toggle(c, Idioma.t("Mezcla simple"), lite, () -> { lite = !lite; if (lite) fg = mini = false; });
                 label(c, target == 0 ? Idioma.t("Adaptativo")
                         : String.format(Locale.US, Idioma.t("Objetivo: %d fps"), target));
                 float at = target == 0 ? 0 : ((target - MIN_TARGET + 4) / 5 + 1) / (float) (targetSteps() + 1);
-                slider(c, fpsSlider, at, fg || fg11 || lite);
+                slider(c, fpsSlider, at, fg || mini || lite);
                 toggle(c, Idioma.t("Generar antes de reescalar"), genFirst, () -> {
                     genFirst = !genFirst;
                     if (genFirst) Toast.makeText(MainActivity.this,

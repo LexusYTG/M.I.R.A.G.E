@@ -21,9 +21,4 @@ interface Generator {
     /** Continúa {@code alpha} pares más allá del frame actual. */
     default void extrapolate(float alpha, int curImage, int fbo, int w, int h, boolean older) { }
 
-    /** Arrastre del dedo (píxeles de origen) ocurrido entre los dos frames del par por estimar. */
-    default void finger(float dx, float dy) { }
-
-    /** Calidad según el presupuesto de GPU: 0 la más barata, 2 completa. */
-    default void quality(int level) { }
 }

@@ -103,7 +103,7 @@ public class ViewerActivity extends Activity implements ScalerRenderer.Callback,
         renderer = new ScalerRenderer(srcW, srcH, easu, rcas, 0.25f,
                 gen, getIntent().getBooleanExtra("genfirst", false), target, getIntent().getIntExtra("mult", 4),
                 getIntent().getBooleanExtra("fgq", false), getIntent().getBooleanExtra("lite", false),
-                getIntent().getBooleanExtra("v11", false), getIntent().getBooleanExtra("hint", false),
+                getIntent().getBooleanExtra("mini", false),
                 showStats, outMode.getRefreshRate(), this);
         SurfaceView screen = new SurfaceView(this);
         screen.getHolder().addCallback(this);
@@ -301,7 +301,6 @@ public class ViewerActivity extends Activity implements ScalerRenderer.Callback,
                 dy += ev.getY(p) - last.y;
                 last.set(ev.getX(p), ev.getY(p));
             }
-            if (dx != 0 || dy != 0) renderer.touch(dx * srcW / v.getWidth(), dy * srcH / v.getHeight());
         }
     }
 

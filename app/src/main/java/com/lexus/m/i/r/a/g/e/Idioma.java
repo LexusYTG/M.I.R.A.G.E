@@ -48,6 +48,7 @@ final class Idioma {
         add("No se recomienda usar con EASU", "Not recommended with EASU", "Não recomendado com EASU", "Mit EASU nicht empfohlen", "Не рекомендуется с EASU", "不建议与 EASU 一起使用", "EASU के साथ इस्तेमाल की सलाह नहीं दी जाती");
         add("Pista del dedo (experimental)", "Finger hint (experimental)", "Pista do dedo (experimental)", "Finger-Hinweis (experimentell)", "Подсказка пальца (эксперимент)", "手指提示（实验性）", "उंगली का संकेत (प्रायोगिक)");
         add("Sin generación", "No generation", "Sem geração", "Ohne Erzeugung", "Без генерации", "不生成帧", "बिना जनरेशन");
+        add("Mezcla simple", "Simple blend", "Mistura simples", "Einfaches Überblenden", "Простое смешивание", "简单混合", "साधारण मिश्रण");
         add("Todas las combinaciones", "All combinations", "Todas as combinações", "Alle Kombinationen", "Все комбинации", "所有组合", "सभी संयोजन");
         add("Detener", "Stop", "Parar", "Stopp", "Стоп", "停止", "रोकें");
         add("Copiar resultados", "Copy results", "Copiar resultados", "Ergebnisse kopieren", "Копировать результаты", "复制结果", "नतीजे कॉपी करें");

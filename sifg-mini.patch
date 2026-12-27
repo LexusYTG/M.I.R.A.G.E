@@ -1,0 +1,160 @@
+diff --git a/app/src/main/java/com/lexus/m/i/r/a/g/e/SIFG.java b/app/src/main/java/com/lexus/m/i/r/a/g/e/SIFG.java
+index b78f485..e820561 100644
+--- a/app/src/main/java/com/lexus/m/i/r/a/g/e/SIFG.java
++++ b/app/src/main/java/com/lexus/m/i/r/a/g/e/SIFG.java
+@@ -41,6 +41,9 @@ final class SIFG implements Generator {
+     private int fieldSet, hudSet;
+     private boolean history;
+ 
++    private int top = COARSEST;   // nivel más grueso que se usa
++    private Gl.Target half;        // Mini: intermedio a media resolución
++    private int pMini, pStretch;
+     private final boolean mini; // analiza a 2/5 del origen: campo de 80x36 con 800x360
+ 
+     SIFG(int srcW, int srcH, boolean highQuality, boolean lite) {
+@@ -68,6 +71,11 @@ final class SIFG implements Generator {
+         pVisibility = load(VISIBILITY, "uSel", "uB", "uF", "uHud");
+         pWarp = load(WARP, "uPrev", "uCur", "uMotion", "uHud");
+ 
++        if (mini) {
++            top = 3; // alcanza unos 80 px de origen por frame
++            pMini = load(MINI_WARP, "uPrev", "uCur", "uMotion");
++            pStretch = load(BLEND, "uPrev", "uCur");
++        }
+         for (int k = 1; k <= COARSEST + 1; k++) {
+             lw[k] = Math.max(8, (srcW + (1 << k) - 1) >> k);
+             lh[k] = Math.max(8, (srcH + (1 << k) - 1) >> k);
+@@ -81,7 +89,8 @@ final class SIFG implements Generator {
+         }
+         for (int k = finest; k <= COARSEST; k++) {
+             for (int dir = 0; dir < 2; dir++) {
+-                search[k][dir] = Gl.target(gw[k], gh[k], GLES30.GL_RGBA16F, GLES30.GL_NEAREST, 1);
++                search[k][dir] = Gl.target(gw[k], gh[k], GLES30.GL_RGBA16F,
++                        mini && k == finest ? GLES30.GL_LINEAR : GLES30.GL_NEAREST, 1);
+             }
+         }
+         int mips = 32 - Integer.numberOfLeadingZeros(Math.max(gw[finest], gh[finest]));
+@@ -94,7 +103,8 @@ final class SIFG implements Generator {
+         }
+         selectedRaw = Gl.target(lw[finest], lh[finest], GLES30.GL_RGBA16F, GLES30.GL_NEAREST, 1);
+         for (int set = 0; set < 2; set++) {
+-            selected[set] = Gl.target(lw[finest], lh[finest], GLES30.GL_RGBA16F, GLES30.GL_NEAREST, 1);
++            selected[set] = Gl.target(lw[finest], lh[finest], GLES30.GL_RGBA16F,
++                    mini ? GLES30.GL_LINEAR : GLES30.GL_NEAREST, 1);
+         }
+         motion = Gl.target(lw[finest], lh[finest], GLES30.GL_RGBA16F, GLES30.GL_NEAREST, 1);
+         diff = Gl.target((lw[1] + 7) / 8, (lh[1] + 7) / 8, GLES30.GL_RGBA8, GLES30.GL_NEAREST, 1);
+@@ -125,7 +135,7 @@ final class SIFG implements Generator {
+     @Override
+     public void pyramid(int slot, int color) {
+         GLES30.glUseProgram(pLuma);
+-        for (int k = 1; k <= (lite ? 1 : COARSEST); k++) { // Lite: solo para detectar repetidos
++        for (int k = 1; k <= (lite ? 1 : top); k++) { // Lite: solo para detectar repetidos
+             Gl.pass(luma[slot][k]);
+             Gl.texture(0, k == 1 ? color : luma[slot][k - 1].tex);
+             Gl.f2(pLuma, "uSize", lw[k], lh[k]);
+@@ -192,23 +202,39 @@ final class SIFG implements Generator {
+         for (int dir = 0; dir < 2; dir++) {
+             // sentido 0: bloques del actual buscados en el anterior; 1: al revés
+             int ref = dir == 0 ? cur : prev, other = dir == 0 ? prev : cur;
+-            for (int k = COARSEST; k >= finest; k--) {
++            for (int k = top; k >= finest; k--) {
+                 Gl.pass(search[k][dir]);
+                 Gl.texture(0, luma[ref][k].tex);
+                 Gl.texture(1, luma[other][k].tex);
+-                Gl.texture(2, k == COARSEST ? dummy.tex : search[k + 1][dir].tex);
++                Gl.texture(2, k == top ? dummy.tex : search[k + 1][dir].tex);
+                 Gl.texture(3, history ? field[fieldSet][dir].tex : dummy.tex);
+                 Gl.f2(pSearch, "uSize", lw[k], lh[k]);
+                 Gl.f2(pSearch, "uScale", (float) srcW / lw[k], (float) srcH / lh[k]);
+                 Gl.f2(pSearch, "uParentSize", lw[k + 1], lh[k + 1]);
+                 Gl.f2(pSearch, "uHistoryMap", mapX, mapY);
+-                Gl.i1(pSearch, "uCoarsest", k == COARSEST ? 1 : 0);
++                Gl.i1(pSearch, "uCoarsest", k == top ? 1 : 0);
+                 Gl.i1(pSearch, "uFinest", k == finest ? 1 : 0);
+-                Gl.i1(pSearch, "uUseHistory", history ? 1 : 0);
++                Gl.i1(pSearch, "uUseHistory", history && !mini ? 1 : 0);
+                 Gl.draw();
+             }
+         }
+ 
++        if (mini) { // sin medianas ni máscara: la selección sale directo de la búsqueda
++            GLES30.glUseProgram(pSelect);
++            Gl.pass(selected[next]);
++            Gl.texture(0, luma[prev][finest].tex);
++            Gl.texture(1, luma[cur][finest].tex);
++            Gl.texture(2, search[finest][0].tex);
++            Gl.texture(3, search[finest][1].tex);
++            Gl.f2(pSelect, "uSize", lw[finest], lh[finest]);
++            Gl.f2(pSelect, "uSrc", srcW, srcH);
++            Gl.f2(pSelect, "uFieldMap", mapX, mapY);
++            Gl.draw();
++            fieldSet = next;
++            history = true;
++            return;
++        }
++
+         GLES30.glUseProgram(pMedian);
+         for (int dir = 0; dir < 2; dir++) {
+             Gl.pass(field[next][dir]);
+@@ -272,6 +298,10 @@ final class SIFG implements Generator {
+             return;
+         }
+         int set = older ? 1 - fieldSet : fieldSet;
++        if (mini) {
++            drawMini(t, prevImage, curImage, selected[set].tex, fbo, w, h);
++            return;
++        }
+         Gl.Target mask = hud[older ? 1 - hudSet : hudSet];
+         GLES30.glUseProgram(pVisibility);
+         Gl.pass(motion);
+@@ -298,6 +328,49 @@ final class SIFG implements Generator {
+         Gl.draw();
+     }
+ 
++    /** Arma el intermedio a media resolución y lo estira con un filtro bilineal. */
++    private void drawMini(float t, int prevImage, int curImage, int field, int fbo, int w, int h) {
++        if (half == null || half.w != w / 2 || half.h != h / 2) {
++            if (half != null) half.delete();
++            half = Gl.target(w / 2, h / 2, GLES30.GL_RGBA8, GLES30.GL_LINEAR, 1);
++        }
++        Gl.pass(half);
++        GLES30.glUseProgram(pMini);
++        Gl.texture(0, prevImage);
++        Gl.texture(1, curImage);
++        Gl.texture(2, field);
++        Gl.f2(pMini, "uSrc", srcW, srcH);
++        Gl.f1(pMini, "uT", t);
++        Gl.draw();
++        Gl.pass(fbo, w, h);
++        GLES30.glUseProgram(pStretch); // la mezcla con uT = 0 es una copia
++        Gl.texture(0, half.tex);
++        Gl.texture(1, half.tex);
++        Gl.f1(pStretch, "uT", 0);
++        Gl.draw();
++    }
++
++    private static final String MINI_WARP = """
++#version 300 es
++precision highp float;
++uniform mediump sampler2D uPrev, uCur, uMotion;
++uniform vec2 uSrc;
++uniform float uT;
++in vec2 vUv;
++out vec4 fragColor;
++void main() {
++    vec3 m = texture(uMotion, vUv).xyz;
++    vec2 u = m.xy / uSrc;
++    vec3 p = texture(uPrev, vUv - uT * u).rgb, c = texture(uCur, vUv + (1.0 - uT) * u).rgb;
++    vec3 p0 = texture(uPrev, vUv).rgb, c0 = texture(uCur, vUv).rgb;
++    float still = dot(abs(p0 - c0), vec3(1.0));
++    vec3 color = mix(p, c, uT);
++    if (still < 0.04 && dot(abs(p - c), vec3(1.0)) > still + 0.02) color = c0; // HUD quieto
++    else if (m.z > 0.09) color = uT < 0.5 ? p0 : c0;                  // sin coincidencia
++    fragColor = vec4(color, 1.0);
++}
++""";
++
+     // ---- blend (Lite) ----
+     private static final String BLEND = """
+ #version 300 es

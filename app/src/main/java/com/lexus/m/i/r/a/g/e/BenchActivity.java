@@ -23,7 +23,11 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.SystemClock;
 import android.util.Log;
+import android.content.pm.ActivityInfo;
 import android.view.MotionEvent;
+import android.view.SurfaceHolder;
+import android.view.SurfaceView;
+import android.widget.FrameLayout;
 import android.view.View;
 import android.view.ViewConfiguration;
 import android.view.WindowInsets;
@@ -36,18 +40,19 @@ import java.util.Locale;
 
 /**
  * Benchmark: cuántas imágenes por segundo puede procesar el dispositivo sin generar y con cada SIFG.
- * No usa juego ni vsync: mide el techo del procesamiento (ver BenchPipeline).
+ * Primero muestra la escena 3D con y sin generación; después mide sin vsync (ver BenchPipeline).
  */
 public class BenchActivity extends Activity {
     private static final int BG = 0xFF0B0D14, CARD = 0xFF161A26, LINE = 0xFF262C3D,
             TEXT = 0xFFF2F4FA, DIM = 0xFF8D95AD, A = 0xFF7C5CFF, B = 0xFF2FD6C3;
-    private static final long WARMUP_NS = 700_000_000L, MEASURE_NS = 2_500_000_000L;
-    private static final String[] MODES = {"Sin generación", "SIFG Lite", "SIFG 1.0", "SIFG 1.1"};
+    private static final long VIEW_NS = 5_000_000_000L,
+            WARMUP_NS = 700_000_000L, MEASURE_NS = 3_000_000_000L;
+    private static final String[] MODES = {"Sin generación", "Mezcla simple", "SIFG 1.0", "SIFG Mini"};
 
     /** Una configuración medida: fps[modo], 0 pendiente, -1 falló. */
     private static final class Result {
         final String title;
-        final double[] fps = new double[MODES.length];
+        final double[] fps = new double[MODES.length], game = new double[MODES.length];
         String error;
         Result(String title) { this.title = title; }
     }
@@ -60,6 +65,9 @@ public class BenchActivity extends Activity {
     private volatile boolean cancel;
     private String status = "";
     private Panel panel;
+    private SurfaceHolder holder;
+    private volatile String live = "";
+    private volatile boolean viewing;
 
     @Override
     protected void onCreate(Bundle b) {
@@ -76,7 +84,14 @@ public class BenchActivity extends Activity {
         fullW = land ? longSide : shortSide;
         fullH = land ? shortSide : longSide;
         panel = new Panel(this);
-        setContentView(panel);
+        setRequestedOrientation(land ? ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                : ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT);
+        SurfaceView screen = new SurfaceView(this);
+        holder = screen.getHolder();
+        FrameLayout root = new FrameLayout(this);
+        root.addView(screen);
+        root.addView(panel);
+        setContentView(root);
     }
 
     @Override
@@ -129,11 +144,14 @@ public class BenchActivity extends Activity {
                         status = now;
                         panel.invalidate();
                     });
+                    int w = c[0] ? fullW : srcW, h = c[0] ? fullH : srcH;
+                    runOnUiThread(() -> holder.setFixedSize(w, h)); // como el visor
                     SystemClock.sleep(600); // un respiro entre pruebas, por el calor
                     double fps;
+                    double[] game = new double[1];
                     String error = null;
                     try {
-                        fps = measure(srcW, srcH, c[0] ? fullW : srcW, c[0] ? fullH : srcH, c[0], c[1], mode);
+                        fps = measure(srcW, srcH, w, h, c[0], c[1], mode, game);
                     } catch (RuntimeException | OutOfMemoryError e) {
                         Log.e("MIRAGE", "Falló el benchmark", e);
                         fps = -1;
@@ -144,6 +162,7 @@ public class BenchActivity extends Activity {
                     int m = mode;
                     runOnUiThread(() -> {
                         row.fps[m] = value;
+                        row.game[m] = game[0];
                         if (why != null) row.error = why;
                         panel.invalidate();
                     });
@@ -160,13 +179,14 @@ public class BenchActivity extends Activity {
     }
 
     /** Imágenes por segundo de una configuración, con un contexto GL propio. 0 si se canceló. */
-    private double measure(int srcW, int srcH, int outW, int outH, boolean easu, boolean rcas, int mode) {
+    private double measure(int srcW, int srcH, int outW, int outH, boolean easu, boolean rcas, int mode,
+                           double[] game) {
         EGLDisplay display = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY);
         int[] version = new int[2];
         EGL14.eglInitialize(display, version, 0, version, 1);
         int[] wanted = {EGL14.EGL_RED_SIZE, 8, EGL14.EGL_GREEN_SIZE, 8, EGL14.EGL_BLUE_SIZE, 8,
                 EGL14.EGL_RENDERABLE_TYPE, EGLExt.EGL_OPENGL_ES3_BIT_KHR,
-                EGL14.EGL_SURFACE_TYPE, EGL14.EGL_PBUFFER_BIT, EGL14.EGL_NONE};
+                EGL14.EGL_SURFACE_TYPE, EGL14.EGL_WINDOW_BIT, EGL14.EGL_NONE};
         EGLConfig[] configs = new EGLConfig[1];
         int[] count = new int[1];
         if (!EGL14.eglChooseConfig(display, wanted, 0, configs, 0, 1, count, 0) || count[0] == 0) {
@@ -174,21 +194,43 @@ public class BenchActivity extends Activity {
         }
         EGLContext context = EGL14.eglCreateContext(display, configs[0], EGL14.EGL_NO_CONTEXT,
                 new int[]{EGL14.EGL_CONTEXT_CLIENT_VERSION, 3, EGL14.EGL_NONE}, 0);
-        EGLSurface surface = EGL14.eglCreatePbufferSurface(display, configs[0],
-                new int[]{EGL14.EGL_WIDTH, 1, EGL14.EGL_HEIGHT, 1, EGL14.EGL_NONE}, 0);
+        EGLSurface surface = EGL14.eglCreateWindowSurface(display, configs[0], holder.getSurface(),
+                new int[]{EGL14.EGL_NONE}, 0);
         try {
             if (!EGL14.eglMakeCurrent(display, surface, surface, context)) throw new RuntimeException("EGL");
             BenchPipeline pipe = new BenchPipeline(srcW, srcH, outW, outH, easu, rcas, mode);
             long[] flight = new long[2];
-            run(pipe, flight, WARMUP_NS);
+            // 1) se ve: juego a 30 fps, izquierda sin generar, derecha generando
+            EGL14.eglSwapInterval(display, 1);
+            viewing = true;
+            long[] next = {System.nanoTime()};
+            Runnable paced = () -> {
+                long ms = (next[0] - System.nanoTime()) / 1_000_000L;
+                if (ms > 0) SystemClock.sleep(ms);
+                next[0] = Math.max(next[0], System.nanoTime() - 50_000_000L)
+                        + (mode == BenchPipeline.NONE ? 33_333_333L : 16_666_667L);
+                EGL14.eglSwapBuffers(display, surface);
+            };
+            live = Idioma.t(MODES[mode]);
+            runOnUiThread(panel::invalidate);
+            long end = System.nanoTime() + VIEW_NS;
+            while (System.nanoTime() < end && !cancel) pipe.frame(mode != BenchPipeline.NONE, paced);
+            // 2) se mide: sin vsync, pantalla completa
+            viewing = false;
+            EGL14.eglSwapInterval(display, 0);
+            Runnable swap = () -> EGL14.eglSwapBuffers(display, surface);
+            run(pipe, flight, WARMUP_NS, swap, mode, null);
             GLES30.glFinish();
+            long[] count2 = new long[2];
             long start = System.nanoTime();
-            long images = run(pipe, flight, MEASURE_NS);
+            run(pipe, flight, MEASURE_NS, swap, mode, count2);
             GLES30.glFinish(); // cuenta hasta que la GPU termina de verdad
             long elapsed = System.nanoTime() - start;
             int e = GLES30.glGetError();
             if (e != GLES30.GL_NO_ERROR) throw new RuntimeException("GL 0x" + Integer.toHexString(e));
-            return cancel ? 0 : images * 1e9 / elapsed;
+            if (cancel) return 0;
+            game[0] = count2[0] * 1e9 / elapsed;
+            return count2[1] * 1e9 / elapsed;
         } finally {
             EGL14.eglMakeCurrent(display, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT);
             EGL14.eglDestroySurface(display, surface);
@@ -197,19 +239,33 @@ public class BenchActivity extends Activity {
         }
     }
 
-    /** Frames seguidos durante {@code ns}, con dos como mucho en vuelo. Devuelve las imágenes. */
-    private long run(BenchPipeline pipe, long[] flight, long ns) {
-        long end = System.nanoTime() + ns, images = 0;
+    /** Frames seguidos durante {@code ns}, con dos como mucho en vuelo. Cuenta {juego, salida}. */
+    private void run(BenchPipeline pipe, long[] flight, long ns, Runnable swap, int mode, long[] total) {
+        long end = System.nanoTime() + ns, since = System.nanoTime(), frames = 0, images = 0;
         for (int i = 0; System.nanoTime() < end && !cancel; i ^= 1) {
             if (flight[i] != 0) {
                 GLES30.glClientWaitSync(flight[i], GLES30.GL_SYNC_FLUSH_COMMANDS_BIT, 1_000_000_000L);
                 GLES30.glDeleteSync(flight[i]);
             }
-            images += pipe.frame();
+            int out = pipe.frame(false, swap);
+            frames++;
+            images += out;
+            if (total != null) {
+                total[0]++;
+                total[1] += out;
+            }
             flight[i] = GLES30.glFenceSync(GLES30.GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
             GLES30.glFlush();
+            long now = System.nanoTime();
+            if (now - since > 500_000_000L) { // contador en vivo
+                double s = (now - since) / 1e9;
+                live = String.format(Locale.US, "%s · %s %.0f → %s %.0f fps", Idioma.t(MODES[mode]),
+                        Idioma.t("juego"), frames / s, Idioma.t("salida"), images / s);
+                runOnUiThread(panel::invalidate);
+                since = now;
+                frames = images = 0;
+            }
         }
-        return images;
     }
 
     private void copyResults() {
@@ -217,7 +273,7 @@ public class BenchActivity extends Activity {
         for (Result r : results) {
             s.append('\n').append(r.title).append('\n');
             for (int m = 0; m < MODES.length; m++) {
-                if (r.fps[m] > 0) s.append(String.format(Locale.US, "  %s: %.1f fps\n", Idioma.t(MODES[m]), r.fps[m]));
+                if (r.fps[m] > 0) s.append(String.format(Locale.US, "  %s: %.1f → %.1f fps\n", Idioma.t(MODES[m]), r.game[m], r.fps[m]));
             }
             if (r.error != null) s.append("  ").append(r.error).append('\n');
         }
@@ -337,6 +393,21 @@ public class BenchActivity extends Activity {
             left = (getWidth() - width) / 2;
             c.save();
             c.clipRect(0, top, getWidth(), getHeight() - bottom);
+            setBackgroundColor(worker == null ? BG : Color.TRANSPARENT);
+            if (worker != null) { // corriendo: solo el contador sobre la escena
+                RectF bar = new RectF(left, top + 8 * d, left + width, top + 52 * d);
+                box(c, bar, 0xC0161A26);
+                text(c, live, bar.left + 12 * d, bar.centerY() + 5 * d, 14, TEXT, true, width - 110 * d);
+                text(c, "■ " + Idioma.t("Detener"), bar.right - 90 * d, bar.centerY() + 5 * d, 14, B, true, 80 * d);
+                hit(bar, BenchActivity.this::startOrStop);
+                if (viewing && !live.startsWith(Idioma.t(MODES[0]))) {
+                    float base = getHeight() - bottom - 14 * d, mid = getWidth() / 2f;
+                    text(c, Idioma.t("Sin generar · 30 fps"), 16 * d, base, 15, TEXT, true, mid);
+                    text(c, Idioma.t("Generando · 60 fps"), mid + 16 * d, base, 15, B, true, mid);
+                }
+                c.restore();
+                return;
+            }
             y = top + 12 * d - scroll;
 
             RectF head = row(44);
@@ -381,8 +452,8 @@ public class BenchActivity extends Activity {
                 hit(copy, BenchActivity.this::copyResults);
             }
             for (String line : new String[]{
-                    Idioma.t("Techo de procesamiento: sin juego ni vsync."),
-                    Idioma.t("Generando se mide x2: la mitad son frames del juego."),
+                    Idioma.t("Cada barra: fps del juego → fps en pantalla."),
+                    Idioma.t("El juego es la escena 3D: generar le quita GPU."),
                     Idioma.t("Bilineal sale en la resolución de render.")}) {
                 RectF r = row(14);
                 text(c, line, left, r.bottom - 2 * d, 12, DIM, false, width);
@@ -412,8 +483,7 @@ public class BenchActivity extends Activity {
                 }
                 text(c, Idioma.t(MODES[m]), bar.left + 12 * d, bar.centerY() + 5 * d, 13, TEXT, false, width / 2);
                 // ms de GPU por frame del juego: generando salen dos imágenes por cada uno
-                String value = f < 0 ? "✕" : f == 0 ? "…" : String.format(Locale.US, "%.0f fps · %.1f ms",
-                        f, (m == BenchPipeline.NONE ? 1000 : 2000) / f);
+                String value = f < 0 ? "✕" : f == 0 ? "…" : String.format(Locale.US, "%.0f → %.0f fps", r.game[m], f);
                 text(c, value, bar.left + width / 2, bar.centerY() + 5 * d, 13, TEXT, true, width / 2 - 10 * d);
             }
             if (r.error != null) {

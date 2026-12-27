@@ -39,7 +39,7 @@ final class Pacer {
     private boolean running, flowing;
     private long slack, starved; // margen extra aprendido cuando un frame llega tarde
 
-    // Solo para modelos que saben continuar el movimiento (SIFG 1.1)
+    // Solo para modelos que saben continuar el movimiento (hoy ninguno)
     private boolean extrapolate;
     private long span;    // duración del último par
     private long stalled; // cuánto hace que se está esperando el frame siguiente
