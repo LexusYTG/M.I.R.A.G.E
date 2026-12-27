@@ -677,8 +677,7 @@ final class ScalerRenderer implements SurfaceTexture.OnFrameAvailableListener, C
                     realCount / seconds, outCount / seconds, 1e9 / vsync);
             if (fg != null) {
                 if (targetFps > 0) text += String.format(Locale.US, Idioma.t(" · objetivo %d"), targetFps);
-                if (!pacer.interpolating()) text += Idioma.t(" · sin generar");
-                else if (targetFps == 0) text += " · x" + pacer.mult();
+                if (targetFps == 0 && pacer.interpolating()) text += " · x" + pacer.mult();
             }
             cb.onStats(text);
         }

@@ -40,13 +40,12 @@ import java.util.Locale;
 
 /**
  * Benchmark: cuántas imágenes por segundo puede procesar el dispositivo sin generar y con cada SIFG.
- * Primero muestra la escena 3D con y sin generación; después mide sin vsync (ver BenchPipeline).
+ * Muestra la escena 3D mientras mide sin vsync (ver BenchPipeline).
  */
 public class BenchActivity extends Activity {
     private static final int BG = 0xFF0B0D14, CARD = 0xFF161A26, LINE = 0xFF262C3D,
             TEXT = 0xFFF2F4FA, DIM = 0xFF8D95AD, A = 0xFF7C5CFF, B = 0xFF2FD6C3;
-    private static final long VIEW_NS = 5_000_000_000L,
-            WARMUP_NS = 700_000_000L, MEASURE_NS = 3_000_000_000L;
+    private static final long WARMUP_NS = 700_000_000L, MEASURE_NS = 3_000_000_000L;
     private static final String[] MODES = {"Sin generación", "Mezcla simple", "SIFG 1.0", "SIFG Mini"};
 
     /** Una configuración medida: fps[modo], 0 pendiente, -1 falló. */
@@ -67,7 +66,6 @@ public class BenchActivity extends Activity {
     private Panel panel;
     private SurfaceHolder holder;
     private volatile String live = "";
-    private volatile boolean viewing;
 
     @Override
     protected void onCreate(Bundle b) {
@@ -200,23 +198,6 @@ public class BenchActivity extends Activity {
             if (!EGL14.eglMakeCurrent(display, surface, surface, context)) throw new RuntimeException("EGL");
             BenchPipeline pipe = new BenchPipeline(srcW, srcH, outW, outH, easu, rcas, mode);
             long[] flight = new long[2];
-            // 1) se ve: juego a 30 fps, izquierda sin generar, derecha generando
-            EGL14.eglSwapInterval(display, 1);
-            viewing = true;
-            long[] next = {System.nanoTime()};
-            Runnable paced = () -> {
-                long ms = (next[0] - System.nanoTime()) / 1_000_000L;
-                if (ms > 0) SystemClock.sleep(ms);
-                next[0] = Math.max(next[0], System.nanoTime() - 50_000_000L)
-                        + (mode == BenchPipeline.NONE ? 33_333_333L : 16_666_667L);
-                EGL14.eglSwapBuffers(display, surface);
-            };
-            live = Idioma.t(MODES[mode]);
-            runOnUiThread(panel::invalidate);
-            long end = System.nanoTime() + VIEW_NS;
-            while (System.nanoTime() < end && !cancel) pipe.frame(mode != BenchPipeline.NONE, paced);
-            // 2) se mide: sin vsync, pantalla completa
-            viewing = false;
             EGL14.eglSwapInterval(display, 0);
             Runnable swap = () -> EGL14.eglSwapBuffers(display, surface);
             run(pipe, flight, WARMUP_NS, swap, mode, null);
@@ -247,7 +228,7 @@ public class BenchActivity extends Activity {
                 GLES30.glClientWaitSync(flight[i], GLES30.GL_SYNC_FLUSH_COMMANDS_BIT, 1_000_000_000L);
                 GLES30.glDeleteSync(flight[i]);
             }
-            int out = pipe.frame(false, swap);
+            int out = pipe.frame(swap);
             frames++;
             images += out;
             if (total != null) {
@@ -400,11 +381,6 @@ public class BenchActivity extends Activity {
                 text(c, live, bar.left + 12 * d, bar.centerY() + 5 * d, 14, TEXT, true, width - 110 * d);
                 text(c, "■ " + Idioma.t("Detener"), bar.right - 90 * d, bar.centerY() + 5 * d, 14, B, true, 80 * d);
                 hit(bar, BenchActivity.this::startOrStop);
-                if (viewing && !live.startsWith(Idioma.t(MODES[0]))) {
-                    float base = getHeight() - bottom - 14 * d, mid = getWidth() / 2f;
-                    text(c, Idioma.t("Sin generar · 30 fps"), 16 * d, base, 15, TEXT, true, mid);
-                    text(c, Idioma.t("Generando · 60 fps"), mid + 16 * d, base, 15, B, true, mid);
-                }
                 c.restore();
                 return;
             }

@@ -158,6 +158,10 @@ final class SIFG implements Generator {
         Gl.f2(pDiff, "uSize", lw[1], lh[1]);
         Gl.draw();
 
+        readDiff(slot);
+    }
+
+    private void readDiff(int slot) {
         GLES30.glBindBuffer(GLES30.GL_PIXEL_PACK_BUFFER, pbo[slot]);
         GLES30.glReadPixels(0, 0, diff.w, diff.h, GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, 0);
         GLES30.glBindBuffer(GLES30.GL_PIXEL_PACK_BUFFER, 0);

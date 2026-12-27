@@ -28,7 +28,6 @@ final class Pacer {
     private int nIntervals;
     private long lastTime, period, periodHigh;
     private long average; // promedio largo, para no cambiar de modo por un par de frames raros
-    private int doubts;   // frames seguidos pidiendo cambiar de modo
 
     // Ritmo de salida
     private boolean interpolating;
@@ -92,31 +91,25 @@ final class Pacer {
 
         double panel = 1e9 / vsync;
         double fps;
-        boolean want;
         if (targetFps > 0) {
             // Objetivo: esos fps (o los del panel, si no llega), vaya a lo que vaya el juego
             fps = Math.min(targetFps, panel);
             if (cap < Integer.MAX_VALUE) fps = Math.min(fps, cap * 1e9 / average);
-            want = fps * average / 1e9 > (interpolating ? 1.07 : 1.15);
         } else {
             // Adaptativo: tantas veces el juego como entren en el panel, con histéresis
             double ratio = average / (double) vsync;
             int up = (int) Math.floor(ratio + 0.25), down = (int) Math.floor(ratio + 0.5);
             if (up > mult) mult = up;
             else if (down < mult) mult = down;
-            mult = Math.max(1, Math.min(Math.min(maxMult, cap), mult));
+            mult = Math.max(2, Math.min(Math.min(maxMult, cap), mult)); // generar siempre
             fps = Math.min(mult * 1e9 / average, panel);
-            want = mult > 1;
         }
         // Si el reparto es casi de 1 cada N vsyncs, usarlo exacto
         double every = panel / fps;
         step = Math.abs(every - Math.round(every)) < 0.06 ? 1.0 / Math.round(every) : 1 / every;
 
-        if (want == interpolating) {
-            doubts = 0;
-        } else if (++doubts >= 6) { // cada cambio de modo se nota: solo si se sostiene
-            doubts = 0;
-            interpolating = want;
+        if (!interpolating) { // un modo activo genera siempre: se arranca apenas se mide el ritmo
+            interpolating = true;
             running = false;
             slack = 0;
             keepNewest();
@@ -229,7 +222,6 @@ final class Pacer {
         interpolating = false;
         running = false;
         mult = 1;
-        doubts = 0;
         credit = 0;
         slack = starved = stalled = span = 0;
     }

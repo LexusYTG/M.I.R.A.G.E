@@ -12,7 +12,6 @@ final class BenchPipeline {
     private final int outW, outH;
     private final boolean easu, rcas;
     private final Scene3D scene;
-    private Gl.Target mix; // generado, para la pantalla partida
     private final Gl.Target[] low = new Gl.Target[SIFG.SLOTS], full = new Gl.Target[SIFG.SLOTS];
     private Gl.Target easuOut;
     private final int pBlit;
@@ -29,7 +28,6 @@ final class BenchPipeline {
         pBlit = Gl.program(BLIT);
 
         scene = new Scene3D(srcW, srcH);
-        if (mode != NONE) mix = target(outW, outH);
         for (int i = 0; i < (mode == NONE ? 1 : SIFG.SLOTS); i++) {
             low[i] = target(srcW, srcH);
             if (mode != NONE && (easu || rcas)) full[i] = target(outW, outH);
@@ -57,10 +55,10 @@ final class BenchPipeline {
     }
 
     /**
-     * Un frame del juego, presentado en pantalla. split: mitad izquierda sin generar y derecha
-     * generando. Devuelve cuántas imágenes salieron (1, o 2 generando).
+     * Un frame del juego, presentado en pantalla. Devuelve cuántas imágenes salieron (1, o 2
+     * generando).
      */
-    int frame(boolean split, Runnable present) {
+    int frame(Runnable present) {
         scene.render(n / 30f); // mismo movimiento por frame en todos los modos
         int slot = fg == null ? 0 : (int) (n % SIFG.SLOTS);
         int prev = (slot + SIFG.SLOTS - 1) % SIFG.SLOTS;
@@ -78,13 +76,11 @@ final class BenchPipeline {
         int images = 1;
         if (n > 0) {
             fg.estimate(prev, slot, low[prev].tex, low[slot].tex);
-            fg.interpolate(0.5f, image(prev), image(slot), split ? mix.fbo : 0, outW, outH, false);
-            if (split) halves(image(prev), mix.tex);
+            fg.interpolate(0.5f, image(prev), image(slot), 0, outW, outH, false);
             present.run();
             images++;
         }
-        if (split) halves(image(slot), image(slot)); // el frame real
-        else draw(pBlit, image(slot), 0, outW, outH);
+        draw(pBlit, image(slot), 0, outW, outH);
         present.run();
         n++;
         return images;
@@ -92,19 +88,6 @@ final class BenchPipeline {
 
     private int image(int slot) {
         return full[slot] != null ? full[slot].tex : low[slot].tex;
-    }
-
-    private void halves(int left, int right) {
-        Gl.pass(0, outW, outH);
-        GLES30.glUseProgram(pBlit);
-        GLES30.glEnable(GLES30.GL_SCISSOR_TEST);
-        GLES30.glScissor(0, 0, outW / 2 - 2, outH);
-        Gl.texture(0, left);
-        Gl.draw();
-        GLES30.glScissor(outW / 2 + 2, 0, outW - outW / 2 - 2, outH);
-        Gl.texture(0, right);
-        Gl.draw();
-        GLES30.glDisable(GLES30.GL_SCISSOR_TEST);
     }
 
     private void filter(int tex, int fbo) {
