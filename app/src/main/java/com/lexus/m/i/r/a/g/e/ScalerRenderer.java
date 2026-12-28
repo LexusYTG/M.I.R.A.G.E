@@ -20,6 +20,7 @@ import java.util.Arrays;
 import java.util.Locale;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.LockSupport;
 
 /**
  * Pipeline: pantalla virtual (SurfaceTexture OES) -> textura baja -> [SIFG] -> [EASU] -> [RCAS] -> pantalla,
@@ -61,7 +62,8 @@ final class ScalerRenderer implements SurfaceTexture.OnFrameAvailableListener, C
     private Handler handler;
     private final Runnable consume = this::consumeFrame;
     private final float[] stm = new float[16];
-    private boolean useEasu, useRcas;
+    private boolean useEasu, useRcas; // useEasu: hay un paso de reescalado propio
+    private final boolean nearest;       // y ese paso es vecino más cercano en vez de EASU
     private Generator fg;
     private final Pacer pacer;
 
@@ -104,15 +106,22 @@ final class ScalerRenderer implements SurfaceTexture.OnFrameAvailableListener, C
     private final long[] flight = new long[2], flightAt = new long[2]; // imágenes que la GPU no terminó
     private int nextFlight;
 
+    // Salida por encima del panel: bucle propio en vez de una imagen por vsync
+    private final Runnable freeLoop = this::freeStep;
+    private boolean looping;
+    private long due, lastStep, lastOut;
+    private long outPeriod; // automático: cuánto tarda cada imagen, medido
+
     private long statsStart;
     private int realCount, outCount;
 
-    ScalerRenderer(int srcW, int srcH, boolean easu, boolean rcas, float sharpStops, boolean generate,
+    ScalerRenderer(int srcW, int srcH, boolean easu, boolean nearest, boolean rcas, float sharpStops, boolean generate,
                    boolean genFirst, int targetFps, int maxMult, boolean highQuality, boolean lite, boolean mini, boolean showStats,
                    float hz, Callback cb) {
         this.srcW = srcW;
         this.srcH = srcH;
-        useEasu = easu;
+        this.nearest = nearest;
+        useEasu = easu || nearest;
         useRcas = rcas;
         this.genFirst = genFirst;
         this.sharpStops = sharpStops;
@@ -125,6 +134,8 @@ final class ScalerRenderer implements SurfaceTexture.OnFrameAvailableListener, C
         this.vsync = (long) (1e9 / hz);
         this.cb = cb;
         pacer = new Pacer(SLOTS, targetFps, maxMult);
+        outPeriod = vsync;
+        pacer.unbounded(unbounded());
     }
 
     // ---------------------------------------------------------------- llamadas desde la UI
@@ -157,6 +168,7 @@ final class ScalerRenderer implements SurfaceTexture.OnFrameAvailableListener, C
     void release() {
         handler.post(() -> {
             released = true;
+            handler.removeCallbacks(freeLoop);
             if (choreographer != null) choreographer.removeFrameCallback(this);
             destroyWindow();
             if (input != null) input.release();
@@ -203,8 +215,11 @@ final class ScalerRenderer implements SurfaceTexture.OnFrameAvailableListener, C
         config = configs[0];
         // Prioridad alta (EGL_IMG_context_priority): que el juego no atrase la presentación.
         // Si el driver no la acepta, se crea sin ella.
-        context = EGL14.eglCreateContext(display, config, EGL14.EGL_NO_CONTEXT,
-                new int[]{EGL14.EGL_CONTEXT_CLIENT_VERSION, 3, 0x3100, 0x3101, EGL14.EGL_NONE}, 0);
+        // En automático se genera sin parar: con prioridad alta se le quitaría la GPU al juego
+        int[] attribs = generate && targetFps == 0
+                ? new int[]{EGL14.EGL_CONTEXT_CLIENT_VERSION, 3, EGL14.EGL_NONE}
+                : new int[]{EGL14.EGL_CONTEXT_CLIENT_VERSION, 3, 0x3100, 0x3101, EGL14.EGL_NONE};
+        context = EGL14.eglCreateContext(display, config, EGL14.EGL_NO_CONTEXT, attribs, 0);
         if (context == null || context == EGL14.EGL_NO_CONTEXT) {
             EGL14.eglGetError();
             context = EGL14.eglCreateContext(display, config, EGL14.EGL_NO_CONTEXT,
@@ -222,7 +237,7 @@ final class ScalerRenderer implements SurfaceTexture.OnFrameAvailableListener, C
         pBlit = Gl.program(FS_BLIT);
         uSt = GLES30.glGetUniformLocation(pCopy, "uSt");
         try {
-            if (useEasu) pEasu = Gl.program(Fsr.EASU);
+            if (useEasu) pEasu = Gl.program(nearest ? Gl.FS_NEAREST : Fsr.EASU);
             if (useRcas) pRcas = Gl.program(Fsr.RCAS);
         } catch (RuntimeException e) {
             Log.e(TAG, "FSR falló", e);
@@ -427,7 +442,7 @@ final class ScalerRenderer implements SurfaceTexture.OnFrameAvailableListener, C
             }
             realCount++;
             boolean was = pacer.interpolating();
-            pacer.push(slot, stamp[slot], vsync);
+            pacer.push(slot, stamp[slot], outputPeriod());
             if (was == pacer.interpolating()) continue;
             resetMotion();
             shown = -1;
@@ -463,8 +478,16 @@ final class ScalerRenderer implements SurfaceTexture.OnFrameAvailableListener, C
         }
         lastVsync = frameTime;
 
+        pacer.unbounded(unbounded());
         if (fg != null) resolveChecks();
-        if (fg != null && pacer.interpolating()) {
+        if (fg != null && pacer.interpolating() && unbounded()) {
+            if (!looping) {
+                looping = true;
+                due = lastStep = System.nanoTime();
+                lastOut = 0;
+                handler.post(freeLoop);
+            }
+        } else if (fg != null && pacer.interpolating()) {
             if (pacer.advance(frameTime, delta, vsync)) {
                 if (gpuFree()) {
                     present();
@@ -481,6 +504,63 @@ final class ScalerRenderer implements SurfaceTexture.OnFrameAvailableListener, C
         boolean unfinished = nChecks > 0 || waiting >= 0
                 || (pacer.interpolating() && (pacer.size() > 1 || shown != pacer.seq(0)));
         if (unfinished || nVsyncs < vsyncs.length || System.nanoTime() - arrival < Pacer.PAUSE_NS) tick();
+    }
+
+    /** Automático, u objetivo mayor que los Hz del panel. */
+    private boolean unbounded() {
+        return generate && (targetFps == 0 || targetFps > 1e9 / vsync + 1);
+    }
+
+    /** Cada cuánto sale una imagen. */
+    private long outputPeriod() {
+        if (!unbounded()) return vsync;
+        return targetFps > 0 ? (long) (1e9 / targetFps) : outPeriod;
+    }
+
+    /**
+     * Genera sin esperar al vsync: al ritmo del objetivo o, en automático, todo lo que dé la GPU.
+     * El buzón (swap interval 0) descarta lo que el panel no llegue a mostrar. Cada paso es un
+     * mensaje aparte para que los frames del juego entren entre uno y otro.
+     */
+    private void freeStep() {
+        if (released || window == EGL14.EGL_NO_SURFACE || !unbounded()) {
+            looping = false;
+            return;
+        }
+        resolveChecks();
+        if (!pacer.interpolating()
+                || (nChecks == 0 && pacer.size() < 2 && System.nanoTime() - arrival > Pacer.PAUSE_NS)) {
+            looping = false; // el juego paró: doFrame lo vuelve a arrancar
+            tick();
+            return;
+        }
+        long now = System.nanoTime();
+        if (targetFps > 0 && now < due) {
+            LockSupport.parkNanos(Math.min(due - now, 500_000L));
+        } else if (flight[nextFlight] != 0 && GLES30.glClientWaitSync(flight[nextFlight],
+                GLES30.GL_SYNC_FLUSH_COMMANDS_BIT, 0) == GLES30.GL_TIMEOUT_EXPIRED) {
+            GLES30.glClientWaitSync(flight[nextFlight], GLES30.GL_SYNC_FLUSH_COMMANDS_BIT, 500_000L);
+        } else {
+            long period = outputPeriod();
+            int before = outCount;
+            if (pacer.advance(now, Math.min(now - lastStep, Pacer.PAUSE_NS), period)) {
+                present();
+                pacer.presented(period);
+            }
+            lastStep = now;
+            if (targetFps > 0) due = Math.max(due + period, now - period);
+            prepareAhead();
+            if (outCount == before) {
+                LockSupport.parkNanos(500_000L); // nada nuevo que dibujar
+            } else {
+                long gap = now - lastOut;
+                if (lastOut != 0 && gap < 50_000_000L) outPeriod += (gap - outPeriod) / 16;
+                outPeriod = Math.max(1_000_000L, outPeriod);
+                lastOut = now;
+            }
+        }
+        report();
+        handler.post(freeLoop);
     }
 
     /** Dibuja lo que marca el reloj: un frame real o uno generado entre los dos más viejos. */
@@ -677,7 +757,9 @@ final class ScalerRenderer implements SurfaceTexture.OnFrameAvailableListener, C
                     realCount / seconds, outCount / seconds, 1e9 / vsync);
             if (fg != null) {
                 if (targetFps > 0) text += String.format(Locale.US, Idioma.t(" · objetivo %d"), targetFps);
-                if (targetFps == 0 && pacer.interpolating()) text += " · x" + pacer.mult();
+                if (targetFps == 0 && pacer.interpolating() && realCount > 0) {
+                    text += String.format(Locale.US, " · x%.1f", outCount / (double) realCount);
+                }
             }
             cb.onStats(text);
         }

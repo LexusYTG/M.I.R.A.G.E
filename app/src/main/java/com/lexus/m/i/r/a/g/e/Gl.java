@@ -45,6 +45,20 @@ final class Gl {
         return s;
     }
 
+    /** Lee el texel exacto: no depende del filtro de la textura, que la generación necesita lineal. */
+    static final String FS_NEAREST = """
+            #version 300 es
+            precision mediump float;
+            uniform mediump sampler2D uTex;
+            in highp vec2 vUv;
+            out vec4 fragColor;
+            void main() {
+                highp ivec2 size = textureSize(uTex, 0);
+                highp ivec2 p = min(ivec2(vUv * vec2(size)), size - 1);
+                fragColor = vec4(texelFetch(uTex, p, 0).rgb, 1.0);
+            }
+            """;
+
     static int program(String fs) {
         return program(fs.startsWith("#version 310") ? VS.replace("300 es", "310 es") : VS, fs);
     }

@@ -72,7 +72,7 @@ public interface IUserService extends IInterface {
                     return true;
                 }
                 case T_SURFACE:
-                    setSurface(Surface.CREATOR.createFromParcel(data));
+                    setSurface(data.readInt() != 0 ? Surface.CREATOR.createFromParcel(data) : null);
                     reply.writeNoException();
                     return true;
                 case T_RELEASE:
@@ -133,7 +133,20 @@ public interface IUserService extends IInterface {
         }
 
         @Override
-        public void setSurface(Surface s) throws RemoteException { call(T_SURFACE, s); }
+        public void setSurface(Surface s) throws RemoteException {
+            Parcel d = Parcel.obtain();
+            Parcel r = Parcel.obtain();
+            try {
+                d.writeInterfaceToken(DESCRIPTOR);
+                d.writeInt(s != null ? 1 : 0);
+                if (s != null) s.writeToParcel(d, 0);
+                remote.transact(T_SURFACE, d, r, 0);
+                r.readException();
+            } finally {
+                d.recycle();
+                r.recycle();
+            }
+        }
 
         @Override
         public void releaseDisplay() throws RemoteException { simple(T_RELEASE); }

@@ -22,7 +22,7 @@ public class MainActivity extends Activity {
     private static final String NOMBRE = "M.I.R.A.G.E";
     private static final int BG = 0xFF0B0D14, CARD = 0xFF161A26, LINE = 0xFF262C3D,
             TEXT = 0xFFF2F4FA, DIM = 0xFF8D95AD, A = 0xFF7C5CFF, B = 0xFF2FD6C3;
-    private static final int MIN_TARGET = 30;
+    private static final int MIN_TARGET = 30, MAX_TARGET = 240;
 
     private static final class App { String name, pkg, comp; Drawable icon; }
     private static final class Hit { final RectF r; final Runnable run;
@@ -32,7 +32,7 @@ public class MainActivity extends Activity {
     private SharedPreferences prefs;
     private App app;
     private int scale, target, maxHz; // target 0 = adaptativo
-    private boolean land, picking, showFps, bilinear, easu, rcas, fg, mini, lite, genFirst;
+    private boolean land, picking, showFps, bilinear, nearest, easu, rcas, fg, mini, lite, genFirst;
     private Ui ui;
 
     private final Shizuku.OnRequestPermissionResultListener perm = (c, r) -> redraw();
@@ -52,6 +52,7 @@ public class MainActivity extends Activity {
         int mode = prefs.getInt("mode", 2);
         boolean res = prefs.getBoolean("res", true);
         bilinear = prefs.getBoolean("bil", res && mode == 0);
+        nearest = prefs.getBoolean("near", false);
         easu = prefs.getBoolean("easu", res && mode > 0);
         rcas = prefs.getBoolean("rcas", res && mode == 2);
         int gen = prefs.getInt("gen", prefs.getInt("fgm", 0) == 0 ? 0 : 1);
@@ -59,7 +60,7 @@ public class MainActivity extends Activity {
         lite = prefs.getBoolean("lite", false);
         mini = prefs.getBoolean("mini", false);
         genFirst = prefs.getBoolean("genfirst", false);
-        maxHz = Math.max(MIN_TARGET + 5, maxRefresh());
+        maxHz = Math.max(MAX_TARGET, maxRefresh()); // el objetivo puede superar al panel
         target = Math.min(maxHz, prefs.getInt("tgt", gen == 2 ? prefs.getInt("target", 90) : 0));
         PackageManager pm = getPackageManager();
         Intent i = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
@@ -81,7 +82,7 @@ public class MainActivity extends Activity {
         Shizuku.addBinderDeadListener(dead);
     }
 
-    /** Hz del modo más rápido de la pantalla: tope del objetivo. */
+    /** Hz del modo más rápido de la pantalla. */
     private int maxRefresh() {
         Display d = getSystemService(DisplayManager.class).getDisplay(Display.DEFAULT_DISPLAY);
         Display.Mode now = d.getMode();
@@ -117,13 +118,13 @@ public class MainActivity extends Activity {
     private void launch() {
         App a = app;
         prefs.edit().putInt("scale", scale).putBoolean("land", land).putBoolean("fps", showFps)
-                .putBoolean("bil", bilinear).putBoolean("easu", easu).putBoolean("rcas", rcas)
+                .putBoolean("bil", bilinear).putBoolean("near", nearest).putBoolean("easu", easu).putBoolean("rcas", rcas)
                 .putBoolean("fg", fg).putBoolean("lite", lite).putBoolean("mini", mini).putInt("tgt", target).putBoolean("genfirst", genFirst)
                 .putString("comp", a.comp).apply();
         startActivity(new Intent(this, ViewerActivity.class)
                 .putExtra("pkg", a.pkg).putExtra("comp", a.comp)
-                .putExtra("scale", bilinear || easu ? scale / 100f : 1f) // sin escalador, 100 %
-                .putExtra("easu", easu).putExtra("rcas", rcas)
+                .putExtra("scale", bilinear || nearest || easu ? scale / 100f : 1f) // sin escalador, 100 %
+                .putExtra("nearest", nearest).putExtra("easu", easu).putExtra("rcas", rcas)
                 .putExtra("land", land)
                 .putExtra("gen", fg || mini || lite).putExtra("lite", lite)
                 .putExtra("mini", mini).putExtra("genfirst", genFirst)
@@ -490,12 +491,13 @@ public class MainActivity extends Activity {
 
             card(c, () -> {
                 heading(c, Idioma.t("Imagen"));
-                // Bilineal y EASU son dos escaladores: solo uno a la vez
-                toggle(c, Idioma.t("Bilineal"), bilinear, () -> { bilinear = !bilinear; if (bilinear) easu = false; });
-                toggle(c, "EASU", easu, () -> { easu = !easu; if (easu) bilinear = false; });
+                // Bilineal, Nearest y EASU son escaladores: solo uno a la vez
+                toggle(c, Idioma.t("Bilineal"), bilinear, () -> { bilinear = !bilinear; if (bilinear) easu = nearest = false; });
+                toggle(c, "Nearest neighbor", nearest, () -> { nearest = !nearest; if (nearest) easu = bilinear = false; });
+                toggle(c, "EASU", easu, () -> { easu = !easu; if (easu) bilinear = nearest = false; });
                 toggle(c, "RCAS", rcas, () -> rcas = !rcas);
                 toggle(c, Idioma.t("Contador de FPS"), showFps, () -> showFps = !showFps);
-                boolean scaled = bilinear || easu;
+                boolean scaled = bilinear || nearest || easu;
                 label(c, Idioma.t("Resolución de render") + ": "
                         + (scaled ? scale + " % " + Idioma.t("por eje") : "100 %"));
                 slider(c, resSlider, scaled ? (scale - 30) / 70f : 1f, scaled);

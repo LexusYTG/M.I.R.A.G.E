@@ -151,7 +151,7 @@ public final class Tests {
         for (int f = 0; f < 4; f++) {
             boolean easu = f >= 2, rcas = (f & 1) == 1;
             for (int mode = 0; mode < 4; mode++) {
-                BenchPipeline p = new BenchPipeline(448, 202, easu ? 640 : 448, easu ? 288 : 202, easu, rcas, mode);
+                BenchPipeline p = new BenchPipeline(448, 202, easu ? 640 : 448, easu ? 288 : 202, easu, false, rcas, mode);
                 int images = 0;
                 for (int i = 0; i < 30; i++) images += p.frame();
                 GLES30.glFinish();

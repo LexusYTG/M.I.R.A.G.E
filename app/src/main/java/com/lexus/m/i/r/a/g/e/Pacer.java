@@ -44,6 +44,13 @@ final class Pacer {
     private long stalled; // cuánto hace que se está esperando el frame siguiente
     private int cap = Integer.MAX_VALUE; // tope de multiplicador puesto por el presupuesto de GPU
 
+    // Salida sin atar al panel: el "vsync" que se recibe es el periodo de cada imagen de salida
+    private boolean unbounded;
+
+    void unbounded(boolean on) {
+        unbounded = on;
+    }
+
     Pacer(int capacity, int targetFps, int maxMult) {
         this.targetFps = targetFps;
         this.maxMult = maxMult;
@@ -91,7 +98,10 @@ final class Pacer {
 
         double panel = 1e9 / vsync;
         double fps;
-        if (targetFps > 0) {
+        if (unbounded) {
+            fps = panel; // una imagen por periodo; el periodo lo pone quien llama
+            mult = 1;
+        } else if (targetFps > 0) {
             // Objetivo: esos fps (o los del panel, si no llega), vaya a lo que vaya el juego
             fps = Math.min(targetFps, panel);
             if (cap < Integer.MAX_VALUE) fps = Math.min(fps, cap * 1e9 / average);
@@ -131,7 +141,8 @@ final class Pacer {
             if (size > 1) flowing = true;
             long out = (long) (vsync / step); // cada cuánto sale una imagen
             // Retraso buscado: lo justo para que el frame siguiente ya esté cuando haga falta
-            long delay = Math.min(PAUSE_NS, Math.max(0, periodHigh - out) + vsync * 3 / 2 + slack);
+            long delay = Math.min(PAUSE_NS, Math.max(0, periodHigh - out)
+                    + (unbounded ? Math.max(vsync * 3 / 2, 10_000_000L) : vsync * 3 / 2) + slack);
             long next = clock + delta;
             long error = now - delay - next; // > 0: el reloj va atrasado
             if (error > Math.max(PAUSE_NS, 3 * period)) {
@@ -166,7 +177,8 @@ final class Pacer {
     float phase() {
         if (size < 2) return 0;
         double t = (clock - times[0]) / (double) (times[1] - times[0]);
-        return t < 0.06 ? 0 : t > 0.94 ? 1 : (float) t;
+        double snap = unbounded ? 0.01 : 0.06; // con muchas imágenes por par, redondear las repite
+        return t < snap ? 0 : t > 1 - snap ? 1 : (float) t;
     }
 
     /** Cuánto se pasó del último frame, en pares: 0 si no hay que extrapolar. */
@@ -189,7 +201,7 @@ final class Pacer {
     /** Se presentó la imagen de este vsync. */
     void presented(long vsync) {
         credit = Math.max(0, credit - 1);
-        if (size < 2) return;
+        if (size < 2 || unbounded && targetFps == 0) return;
         // Con un multiplicador entero, correr de a poco el reloj para que caigan los frames reales
         long span = times[1] - times[0];
         double perPair = span * step / vsync;

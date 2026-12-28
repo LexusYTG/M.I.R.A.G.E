@@ -60,7 +60,7 @@ public class BenchActivity extends Activity {
     private SharedPreferences prefs;
     private int scale, fullW, fullH;
     private int mult = 2;
-    private boolean easu, rcas, all;
+    private boolean easu, nearest, rcas, all;
     private volatile Thread worker;
     private volatile boolean cancel;
     private String status = "";
@@ -75,6 +75,8 @@ public class BenchActivity extends Activity {
         prefs = getPreferences(MODE_PRIVATE);
         scale = prefs.getInt("scale", 70);
         easu = prefs.getBoolean("easu", true);
+        nearest = prefs.getBoolean("near", false);
+        if (nearest) easu = false;
         rcas = prefs.getBoolean("rcas", true);
         all = prefs.getBoolean("all", false);
         mult = prefs.getInt("mult", 2);
@@ -97,7 +99,7 @@ public class BenchActivity extends Activity {
     @Override
     protected void onStop() {
         cancel = true; // en segundo plano las medidas no sirven
-        prefs.edit().putInt("scale", scale).putBoolean("easu", easu).putBoolean("rcas", rcas)
+        prefs.edit().putInt("scale", scale).putBoolean("easu", easu).putBoolean("near", nearest).putBoolean("rcas", rcas)
                 .putBoolean("all", all).putInt("mult", mult).apply();
         super.onStop();
     }
@@ -118,18 +120,20 @@ public class BenchActivity extends Activity {
         results.clear();
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         int srcW = even(fullW * scale / 100f), srcH = even(fullH * scale / 100f), pct = scale;
-        List<boolean[]> combos = new ArrayList<>(); // {easu, rcas}
+        List<boolean[]> combos = new ArrayList<>(); // {easu, rcas, nearest}
         if (all) {
-            for (int i = 0; i < 4; i++) combos.add(new boolean[]{i >= 2, (i & 1) == 1});
+            for (int i = 0; i < 6; i++) { // bilineal, nearest y EASU, cada uno sin y con RCAS
+                combos.add(new boolean[]{i >= 4, (i & 1) == 1, i == 2 || i == 3});
+            }
         } else {
-            combos.add(new boolean[]{easu, rcas});
+            combos.add(new boolean[]{easu, rcas, nearest});
         }
         List<Result> rows = new ArrayList<>();
         for (boolean[] c : combos) {
-            // Sin EASU la salida queda en la resolución de render y estira el compositor, como en el visor
-            int outW = c[0] ? fullW : srcW, outH = c[0] ? fullH : srcH;
+            // Sin EASU ni Nearest la salida queda en la resolución de render y estira el compositor, como en el visor
+            int outW = c[0] || c[2] ? fullW : srcW, outH = c[0] || c[2] ? fullH : srcH;
             rows.add(new Result(String.format(Locale.US, "%s%s · %d %% · %d×%d → %d×%d · x%d",
-                    c[0] ? "EASU" : Idioma.t("Bilineal"), c[1] ? " + RCAS" : "", pct, srcW, srcH, outW, outH, mult)));
+                    c[0] ? "EASU" : c[2] ? "Nearest" : Idioma.t("Bilineal"), c[1] ? " + RCAS" : "", pct, srcW, srcH, outW, outH, mult)));
         }
         results.addAll(rows);
         worker = new Thread(() -> {
@@ -144,14 +148,14 @@ public class BenchActivity extends Activity {
                         status = now;
                         panel.invalidate();
                     });
-                    int w = c[0] ? fullW : srcW, h = c[0] ? fullH : srcH;
+                    int w = c[0] || c[2] ? fullW : srcW, h = c[0] || c[2] ? fullH : srcH;
                     runOnUiThread(() -> holder.setFixedSize(w, h)); // como el visor
                     SystemClock.sleep(600); // un respiro entre pruebas, por el calor
                     double fps;
                     double[] game = new double[1];
                     String error = null;
                     try {
-                        fps = measure(srcW, srcH, w, h, c[0], c[1], mode, game);
+                        fps = measure(srcW, srcH, w, h, c[0], c[2], c[1], mode, game);
                     } catch (RuntimeException | OutOfMemoryError e) {
                         Log.e("MIRAGE", "Falló el benchmark", e);
                         fps = -1;
@@ -179,7 +183,8 @@ public class BenchActivity extends Activity {
     }
 
     /** Imágenes por segundo de una configuración, con un contexto GL propio. 0 si se canceló. */
-    private double measure(int srcW, int srcH, int outW, int outH, boolean easu, boolean rcas, int mode,
+    private double measure(int srcW, int srcH, int outW, int outH, boolean easu, boolean nearest, boolean rcas,
+                           int mode,
                            double[] game) {
         EGLDisplay display = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY);
         int[] version = new int[2];
@@ -198,7 +203,7 @@ public class BenchActivity extends Activity {
                 new int[]{EGL14.EGL_NONE}, 0);
         try {
             if (!EGL14.eglMakeCurrent(display, surface, surface, context)) throw new RuntimeException("EGL");
-            BenchPipeline pipe = new BenchPipeline(srcW, srcH, outW, outH, easu, rcas, mode);
+            BenchPipeline pipe = new BenchPipeline(srcW, srcH, outW, outH, easu, nearest, rcas, mode);
             pipe.mult = mult;
             long[] flight = new long[2];
             EGL14.eglSwapInterval(display, 0);
@@ -394,12 +399,15 @@ public class BenchActivity extends Activity {
             hit(head, BenchActivity.this::finish);
 
             RectF scalers = row(48);
-            float half = (width - 8 * d) / 2;
+            float third = (width - 16 * d) / 3;
             boolean free = !all;
-            option(c, new RectF(left, scalers.top, left + half, scalers.bottom), Idioma.t("Bilineal"),
-                    free && !easu, () -> { easu = false; all = false; });
-            option(c, new RectF(left + half + 8 * d, scalers.top, left + width, scalers.bottom), "EASU",
-                    free && easu, () -> { easu = true; all = false; });
+            RectF s0 = new RectF(left, scalers.top, left + third, scalers.bottom);
+            RectF s1 = new RectF(s0.right + 8 * d, scalers.top, s0.right + 8 * d + third, scalers.bottom);
+            RectF s2 = new RectF(s1.right + 8 * d, scalers.top, left + width, scalers.bottom);
+            option(c, s0, Idioma.t("Bilineal"), free && !easu && !nearest,
+                    () -> { easu = nearest = false; all = false; });
+            option(c, s1, "Nearest", free && nearest, () -> { nearest = true; easu = false; all = false; });
+            option(c, s2, "EASU", free && easu, () -> { easu = true; nearest = false; all = false; });
             option(c, row(48), "RCAS", free && rcas, () -> { rcas = !rcas; all = false; });
             option(c, row(48), Idioma.t("Todas las combinaciones"), all, () -> all = !all);
             option(c, row(48), Idioma.t("Multiplicador") + ": x" + mult, mult > 2,

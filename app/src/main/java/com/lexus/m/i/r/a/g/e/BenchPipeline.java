@@ -20,10 +20,10 @@ final class BenchPipeline {
     int mult = 2; // imágenes por cada frame del juego: 1 real y mult-1 generadas
     private long n;
 
-    BenchPipeline(int srcW, int srcH, int outW, int outH, boolean easu, boolean rcas, int mode) {
+    BenchPipeline(int srcW, int srcH, int outW, int outH, boolean easu, boolean nearest, boolean rcas, int mode) {
         this.outW = outW;
         this.outH = outH;
-        this.easu = easu;
+        this.easu = easu || nearest; // como en el visor: ambos son un paso de reescalado
         this.rcas = rcas;
         GLES30.glDisable(GLES30.GL_DEPTH_TEST);
         pBlit = Gl.program(BLIT);
@@ -31,10 +31,10 @@ final class BenchPipeline {
         scene = new Scene3D(srcW, srcH);
         for (int i = 0; i < (mode == NONE ? 1 : SIFG.SLOTS); i++) {
             low[i] = target(srcW, srcH);
-            if (mode != NONE && (easu || rcas)) full[i] = target(outW, outH);
+            if (mode != NONE && (this.easu || rcas)) full[i] = target(outW, outH);
         }
-        if (easu) {
-            pEasu = Gl.program(Fsr.EASU);
+        if (this.easu) {
+            pEasu = Gl.program(nearest ? Gl.FS_NEAREST : Fsr.EASU);
             GLES30.glUseProgram(pEasu);
             float rx = (float) srcW / outW, ry = (float) srcH / outH; // como en ScalerRenderer
             GLES30.glUniform4f(GLES30.glGetUniformLocation(pEasu, "uMap"),

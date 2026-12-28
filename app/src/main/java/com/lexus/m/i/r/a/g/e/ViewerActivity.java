@@ -16,6 +16,7 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.os.RemoteException;
 import android.util.Log;
 import android.view.KeyEvent;
@@ -34,9 +35,14 @@ import android.content.pm.ActivityInfo;
 import android.widget.FrameLayout;
 import android.widget.Toast;
 
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
 import rikka.shizuku.Shizuku;
 
 public class ViewerActivity extends Activity implements ScalerRenderer.Callback, SurfaceHolder.Callback {
+
+    private static final Pattern DISPLAY_ID = Pattern.compile("displayId=(\\d+)");
 
     private final Handler ui = new Handler(Looper.getMainLooper());
     private ScalerRenderer renderer;
@@ -48,10 +54,12 @@ public class ViewerActivity extends Activity implements ScalerRenderer.Callback,
     private Surface screenSurface;
     private Shizuku.UserServiceArgs args;
     private int displayId = -1;
+    private boolean hidden; // en segundo plano: la pantalla virtual queda sin superficie
     private int srcW, srcH;
     private float scale;
     private String pkg, comp;
     private long lastBack;
+    private volatile boolean closed; // la actividad se destruyó: dejar de vigilar el juego
     private Display.Mode outMode;
 
     private final ServiceConnection conn = new ServiceConnection() {
@@ -76,6 +84,7 @@ public class ViewerActivity extends Activity implements ScalerRenderer.Callback,
         scale = getIntent().getFloatExtra("scale", 0.7f);
         boolean easu = getIntent().getBooleanExtra("easu", true);
         boolean rcas = getIntent().getBooleanExtra("rcas", true);
+        boolean nearest = getIntent().getBooleanExtra("nearest", false);
         boolean land = getIntent().getBooleanExtra("land", false);
 
         setRequestedOrientation(land
@@ -94,11 +103,11 @@ public class ViewerActivity extends Activity implements ScalerRenderer.Callback,
         int target = getIntent().getIntExtra("target", 0); // 0 = adaptativo
         outMode = pickMode(target);
         boolean gen = getIntent().getBooleanExtra("gen", false);
-        // Sin EASU se dibuja a resolución de origen y estira el compositor.
+        // Sin EASU ni Nearest se dibuja a resolución de origen y estira el compositor.
         // Sin RCAS, generación ni contador, no queda nada que hacer en el medio.
-        boolean compositorScales = !easu;
+        boolean compositorScales = !easu && !nearest;
         passthrough = compositorScales && !rcas && !gen && !showStats;
-        renderer = new ScalerRenderer(srcW, srcH, easu, rcas, 0.25f,
+        renderer = new ScalerRenderer(srcW, srcH, easu, nearest, rcas, 0.25f,
                 gen, getIntent().getBooleanExtra("genfirst", false), target, getIntent().getIntExtra("mult", 4),
                 getIntent().getBooleanExtra("fgq", false), getIntent().getBooleanExtra("lite", false),
                 getIntent().getBooleanExtra("mini", false),
@@ -148,7 +157,7 @@ public class ViewerActivity extends Activity implements ScalerRenderer.Callback,
         args = new Shizuku.UserServiceArgs(new ComponentName(getPackageName(), UserService.class.getName()))
                 .daemon(false)
                 .processNameSuffix("service")
-                .version(2);
+                .version(3);
         Shizuku.bindUserService(args, conn);
     }
 
@@ -224,6 +233,7 @@ public class ViewerActivity extends Activity implements ScalerRenderer.Callback,
 
     /** Destino de la pantalla virtual: la superficie visible en paso directo, si no la del renderer. */
     private Surface target() {
+        if (hidden) return null; // pantalla apagada: el juego deja de dibujar, sin cerrarse
         return screenSurface != null ? screenSurface : srcSurface;
     }
 
@@ -234,6 +244,20 @@ public class ViewerActivity extends Activity implements ScalerRenderer.Callback,
         } catch (RemoteException | RuntimeException e) {
             Log.w("MIRAGE", "No se pudo cambiar el destino de la pantalla", e);
         }
+    }
+
+    @Override
+    protected void onStart() {
+        super.onStart();
+        hidden = false;
+        retarget();
+    }
+
+    @Override
+    protected void onStop() {
+        hidden = true;
+        retarget();
+        super.onStop();
     }
 
     /** Se llama desde el hilo GL. */
@@ -274,9 +298,28 @@ public class ViewerActivity extends Activity implements ScalerRenderer.Callback,
                 if (r.contains("Error") || r.contains("Exception") || r.contains("Permission")) {
                     ui.post(() -> Toast.makeText(this, r, Toast.LENGTH_LONG).show());
                 }
+                watchGame(s, id);
             } catch (RemoteException ignored) {
             }
         }).start();
+    }
+
+    /** Si la pantalla virtual se queda sin tareas (el juego se cerró), vuelve al menú. */
+    private void watchGame(IUserService s, int id) throws RemoteException {
+        boolean seen = false;
+        int missing = 0;
+        while (!closed && missing < 3) {
+            SystemClock.sleep(1000);
+            boolean here = false, alive = false;
+            for (String line : s.shell("am stack list").split("\n")) {
+                Matcher m = DISPLAY_ID.matcher(line);
+                if (m.find()) here = Integer.parseInt(m.group(1)) == id;
+                if (here && line.contains("taskId=")) alive = true;
+            }
+            seen |= alive;
+            missing = seen && !alive ? missing + 1 : 0;
+        }
+        if (!closed) ui.post(this::finish);
     }
 
     private boolean onTouch(View v, MotionEvent ev) {
@@ -318,12 +361,14 @@ public class ViewerActivity extends Activity implements ScalerRenderer.Callback,
 
     @Override
     protected void onDestroy() {
+        closed = true;
         final IUserService s = svc;
         final String p = pkg;
         new Thread(() -> {
             try {
                 if (s != null) {
-                    s.shell("am force-stop '" + p + "'");
+                    String r = s.shell("am force-stop '" + p + "' 2>&1; echo salida=$?");
+                    Log.i("MIRAGE", "Cerrar " + p + ": " + r.trim());
                     s.releaseDisplay();
                 }
             } catch (RemoteException ignored) {
