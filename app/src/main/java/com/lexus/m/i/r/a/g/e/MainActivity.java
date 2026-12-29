@@ -23,6 +23,7 @@ public class MainActivity extends Activity {
     private static final int BG = 0xFF0B0D14, CARD = 0xFF161A26, LINE = 0xFF262C3D,
             TEXT = 0xFFF2F4FA, DIM = 0xFF8D95AD, A = 0xFF7C5CFF, B = 0xFF2FD6C3;
     private static final int MIN_TARGET = 30, MAX_TARGET = 240;
+    private static final int[] GFFP_FPS = {20, 30, 45, 60}; // hasta cuánto completa la predicción
 
     private static final class App { String name, pkg, comp; Drawable icon; }
     private static final class Hit { final RectF r; final Runnable run;
@@ -32,6 +33,8 @@ public class MainActivity extends Activity {
     private SharedPreferences prefs;
     private App app;
     private int scale, target, maxHz; // target 0 = adaptativo
+    private boolean gffp;
+    private int gffpFps;
     private boolean land, picking, showFps, bilinear, nearest, easu, rcas, fg, mini, lite, genFirst;
     private Ui ui;
 
@@ -60,6 +63,8 @@ public class MainActivity extends Activity {
         lite = prefs.getBoolean("lite", false);
         mini = prefs.getBoolean("mini", false);
         genFirst = prefs.getBoolean("genfirst", false);
+        gffp = prefs.getBoolean("gffp", false);
+        gffpFps = prefs.getInt("gffpfps", 30);
         maxHz = Math.max(MAX_TARGET, maxRefresh()); // el objetivo puede superar al panel
         target = Math.min(maxHz, prefs.getInt("tgt", gen == 2 ? prefs.getInt("target", 90) : 0));
         PackageManager pm = getPackageManager();
@@ -120,6 +125,7 @@ public class MainActivity extends Activity {
         prefs.edit().putInt("scale", scale).putBoolean("land", land).putBoolean("fps", showFps)
                 .putBoolean("bil", bilinear).putBoolean("near", nearest).putBoolean("easu", easu).putBoolean("rcas", rcas)
                 .putBoolean("fg", fg).putBoolean("lite", lite).putBoolean("mini", mini).putInt("tgt", target).putBoolean("genfirst", genFirst)
+                .putBoolean("gffp", gffp).putInt("gffpfps", gffpFps)
                 .putString("comp", a.comp).apply();
         startActivity(new Intent(this, ViewerActivity.class)
                 .putExtra("pkg", a.pkg).putExtra("comp", a.comp)
@@ -129,6 +135,7 @@ public class MainActivity extends Activity {
                 .putExtra("gen", fg || mini || lite).putExtra("lite", lite)
                 .putExtra("mini", mini).putExtra("genfirst", genFirst)
                 .putExtra("target", target)
+                .putExtra("gffp", gffp ? gffpFps : 0)
                 .putExtra("fps", showFps));
     }
 
@@ -487,6 +494,18 @@ public class MainActivity extends Activity {
                     if (genFirst) Toast.makeText(MainActivity.this,
                             Idioma.t("No se recomienda usar con EASU"), Toast.LENGTH_LONG).show();
                 });
+                toggle(c, Idioma.t("GFFP (predicción)"), gffp, () -> gffp = !gffp);
+                if (gffp) {
+                    label(c, String.format(Locale.US, Idioma.t("Predecir hasta %d fps"), gffpFps));
+                    String[] names = new String[GFFP_FPS.length];
+                    int selected = -1;
+                    for (int i = 0; i < GFFP_FPS.length; i++) {
+                        names[i] = String.valueOf(GFFP_FPS[i]);
+                        if (GFFP_FPS[i] == gffpFps) selected = i;
+                    }
+                    segments(c, names, selected, n -> gffpFps = GFFP_FPS[n]);
+                    note(c, Idioma.t("Al principio aprende cada juego mostrando mezcla simple: movete y girá la cámara."));
+                }
             });
 
             card(c, () -> {

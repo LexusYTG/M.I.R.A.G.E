@@ -17,6 +17,8 @@ final class SIFG implements Generator {
 
     /** Frames que se conservan: el par que se muestra, el siguiente ya listo y el que está llegando. */
     static final int SLOTS = 4;
+    /** Con GFFP hace falta uno más: los predichos también ocupan lugar en la cola. */
+    static final int MAX_SLOTS = 5;
     private static final int COARSEST = 5;
 
     private final int srcW, srcH;
@@ -24,14 +26,14 @@ final class SIFG implements Generator {
     private final int[] lw = new int[COARSEST + 2], lh = new int[COARSEST + 2]; // tamaño de cada nivel
     private final int[] gw = new int[COARSEST + 2], gh = new int[COARSEST + 2]; // bloques de cada nivel
 
-    private final Gl.Target[][] luma = new Gl.Target[SLOTS][COARSEST + 1];
+    private final Gl.Target[][] luma = new Gl.Target[MAX_SLOTS][COARSEST + 1];
     private final Gl.Target[][] search = new Gl.Target[COARSEST + 1][2]; // [nivel][sentido]
     private final Gl.Target[][] field = new Gl.Target[2][2];             // [juego][sentido]
     private final Gl.Target[] hud = new Gl.Target[2];
     private final Gl.Target[] selected = new Gl.Target[2];       // [juego]
     private final Gl.Target selectedRaw, motion, diff, dummy;
-    private final int[] pbo = new int[SLOTS];                    // comparación de cada slot
-    private final long[] fence = new long[SLOTS];
+    private final int[] pbo = new int[MAX_SLOTS];                // comparación de cada slot
+    private final long[] fence = new long[MAX_SLOTS];
 
     private final int pLuma, pDiff, pSearch, pMedian, pMask, pSelect, pVisibility, pWarp;
 
@@ -82,7 +84,7 @@ final class SIFG implements Generator {
             gw[k] = (lw[k] + 3) / 4;
             gh[k] = (lh[k] + 3) / 4;
         }
-        for (int s = 0; s < SLOTS; s++) {
+        for (int s = 0; s < MAX_SLOTS; s++) {
             for (int k = 1; k <= COARSEST; k++) {
                 luma[s][k] = Gl.target(lw[k], lh[k], GLES30.GL_R8, GLES30.GL_LINEAR, 1);
             }
@@ -111,7 +113,7 @@ final class SIFG implements Generator {
         dummy = Gl.target(1, 1, GLES30.GL_RGBA16F, GLES30.GL_NEAREST, 1);
         clear(dummy);
 
-        GLES30.glGenBuffers(SLOTS, pbo, 0);
+        GLES30.glGenBuffers(MAX_SLOTS, pbo, 0);
         for (int id : pbo) {
             GLES30.glBindBuffer(GLES30.GL_PIXEL_PACK_BUFFER, id);
             GLES30.glBufferData(GLES30.GL_PIXEL_PACK_BUFFER, diff.w * diff.h * 4, null, GLES30.GL_STREAM_READ);
@@ -332,6 +334,16 @@ final class SIFG implements Generator {
         Gl.draw();
     }
 
+    /** Mezcla simple de dos imágenes, sin movimiento (la usa GFFP mientras aprende). */
+    void blend(float t, int prevImage, int curImage, int fbo, int w, int h) {
+        GLES30.glUseProgram(pBlend);
+        Gl.pass(fbo, w, h);
+        Gl.texture(0, prevImage);
+        Gl.texture(1, curImage);
+        Gl.f1(pBlend, "uT", t);
+        Gl.draw();
+    }
+
     /** Arma el intermedio a media resolución y lo estira con un filtro bilineal. */
     private void drawMini(float t, int prevImage, int curImage, int field, int fbo, int w, int h) {
         if (half == null || half.w != w / 2 || half.h != h / 2) {
@@ -391,7 +403,7 @@ void main() {
 """;
 
     // ---- luma ----
-    private static final String LUMA = """
+    static final String LUMA = """
 #version 300 es
 // Un nivel de la piramide de luma. Muestrear en el centro de cada 2x2 promedia los cuatro texels.
 precision highp float;
@@ -440,7 +452,7 @@ void main() {
 """;
 
     // ---- search ----
-    private static final String SEARCH = """
+    static final String SEARCH = """
 #version 310 es
 // Busqueda de movimiento por bloques, de grueso a fino (una pasada por nivel y por sentido).
 // Bloques de 4x4 comparados con una ventana de 8x8. textureGather lee 4 texels por acceso.
@@ -561,7 +573,7 @@ void main() {
 """;
 
     // ---- median ----
-    private static final String MEDIAN = """
+    static final String MEDIAN = """
 #version 300 es
 // Mediana 3x3 de vectores (por componente): quita vectores sueltos sin emborronar los bordes.
 precision highp float;

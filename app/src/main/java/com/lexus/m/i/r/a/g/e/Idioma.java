@@ -64,6 +64,11 @@ final class Idioma {
         add("juego %.0f → salida %.0f fps · panel %.0f Hz", "game %.0f → output %.0f fps · panel %.0f Hz", "jogo %.0f → saída %.0f fps · tela %.0f Hz", "Spiel %.0f → Ausgabe %.0f fps · Display %.0f Hz", "игра %.0f → вывод %.0f fps · экран %.0f Гц", "游戏 %.0f → 输出 %.0f fps · 屏幕 %.0f Hz", "गेम %.0f → आउटपुट %.0f fps · पैनल %.0f Hz");
         add(" · objetivo %d", " · target %d", " · meta %d", " · Ziel %d", " · цель %d", " · 目标 %d", " · लक्ष्य %d");
         add(" · sin generar", " · not generating", " · sem gerar", " · keine Erzeugung", " · без генерации", " · 未生成", " · जनरेशन नहीं");
+        add("GFFP (predicción)", "GFFP (prediction)", "GFFP (predição)", "GFFP (Vorhersage)", "GFFP (предсказание)", "GFFP（帧预测）", "GFFP (पूर्वानुमान)");
+        add("Predecir hasta %d fps", "Predict up to %d fps", "Prever até %d fps", "Vorhersagen bis %d fps", "Предсказывать до %d fps", "预测补帧至 %d fps", "%d fps तक पूर्वानुमान");
+        add("Al principio aprende cada juego mostrando mezcla simple: movete y girá la cámara.", "At first it learns each game while showing a simple blend: move around and turn the camera.", "No começo aprende cada jogo mostrando mistura simples: ande e gire a câmera.", "Anfangs lernt es jedes Spiel mit einfachem Überblenden: Beweg dich und dreh die Kamera.", "Сначала изучает каждую игру с простым смешиванием: двигайтесь и вращайте камеру.", "开始时会以简单混合画面学习每款游戏：请移动并转动视角。", "शुरू में साधारण मिश्रण दिखाते हुए हर गेम सीखता है: चलें और कैमरा घुमाएँ।");
+        add(" · GFFP aprendiendo %d %%", " · GFFP learning %d %%", " · GFFP aprendendo %d %%", " · GFFP lernt %d %%", " · GFFP учится %d %%", " · GFFP 学习中 %d %%", " · GFFP सीख रहा है %d %%");
+        add("GFFP ya aprendió este juego: empieza a predecir", "GFFP has learned this game: prediction starts", "O GFFP aprendeu este jogo: começa a prever", "GFFP hat dieses Spiel gelernt: Vorhersage beginnt", "GFFP изучил эту игру: начинается предсказание", "GFFP 已学会这款游戏：开始预测", "GFFP ने यह गेम सीख लिया: पूर्वानुमान शुरू");
     }
 
     static void cargar(Context c) {

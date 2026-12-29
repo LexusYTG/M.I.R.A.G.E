@@ -19,6 +19,7 @@ import android.os.Looper;
 import android.os.SystemClock;
 import android.os.RemoteException;
 import android.util.Log;
+import android.util.SparseArray;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.Display;
@@ -61,6 +62,8 @@ public class ViewerActivity extends Activity implements ScalerRenderer.Callback,
     private long lastBack;
     private volatile boolean closed; // la actividad se destruyó: dejar de vigilar el juego
     private Display.Mode outMode;
+    private int gffp;
+    private final SparseArray<float[]> fingers = new SparseArray<>(); // dedos que pueden mover la cámara
 
     private final ServiceConnection conn = new ServiceConnection() {
         @Override
@@ -102,16 +105,21 @@ public class ViewerActivity extends Activity implements ScalerRenderer.Callback,
         boolean showStats = getIntent().getBooleanExtra("fps", false);
         int target = getIntent().getIntExtra("target", 0); // 0 = adaptativo
         outMode = pickMode(target);
-        boolean gen = getIntent().getBooleanExtra("gen", false);
+        boolean interpolate = getIntent().getBooleanExtra("gen", false); // SIFG o mezcla elegidos
+        gffp = getIntent().getIntExtra("gffp", 0); // fps a completar prediciendo; 0 = apagado
+        boolean hold = gffp > 0 && !interpolate;    // solo GFFP
+        boolean gen = interpolate || gffp > 0;
+        if (hold) target = Math.round(outMode.getRefreshRate());
         // Sin EASU ni Nearest se dibuja a resolución de origen y estira el compositor.
         // Sin RCAS, generación ni contador, no queda nada que hacer en el medio.
         boolean compositorScales = !easu && !nearest;
         passthrough = compositorScales && !rcas && !gen && !showStats;
         renderer = new ScalerRenderer(srcW, srcH, easu, nearest, rcas, 0.25f,
                 gen, getIntent().getBooleanExtra("genfirst", false), target, getIntent().getIntExtra("mult", 4),
-                getIntent().getBooleanExtra("fgq", false), getIntent().getBooleanExtra("lite", false),
+                getIntent().getBooleanExtra("fgq", false), hold || getIntent().getBooleanExtra("lite", false),
                 getIntent().getBooleanExtra("mini", false),
                 showStats, outMode.getRefreshRate(), this);
+        if (gffp > 0) renderer.gffp(gffp, hold, getSharedPreferences("gffp", MODE_PRIVATE), pkg);
         SurfaceView screen = new SurfaceView(this);
         screen.getHolder().addCallback(this);
         if (compositorScales) screen.getHolder().setFixedSize(srcW, srcH);
@@ -324,6 +332,7 @@ public class ViewerActivity extends Activity implements ScalerRenderer.Callback,
 
     private boolean onTouch(View v, MotionEvent ev) {
         if (svc == null || displayId < 0 || v.getWidth() == 0 || v.getHeight() == 0) return true;
+        if (gffp > 0) trackFinger(v, ev);
         MotionEvent c = MotionEvent.obtain(ev);
         Matrix m = new Matrix();
         m.setScale((float) srcW / v.getWidth(), (float) srcH / v.getHeight());
@@ -334,6 +343,44 @@ public class ViewerActivity extends Activity implements ScalerRenderer.Callback,
         }
         c.recycle();
         return true;
+    }
+
+    /** Pista para GFFP: cuánto se arrastran los dedos que no empezaron en la zona de la palanca. */
+    private void trackFinger(View v, MotionEvent ev) {
+        int action = ev.getActionMasked(), i = ev.getActionIndex();
+        if (action == MotionEvent.ACTION_DOWN) fingers.clear(); // gesto nuevo: nada de restos
+        if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_POINTER_DOWN) {
+            // Abajo a la izquierda suele estar la palanca de movimiento, que no gira la cámara
+            if (ev.getX(i) >= v.getWidth() / 2f || ev.getY(i) <= v.getHeight() / 2f) {
+                fingers.put(ev.getPointerId(i), new float[]{ev.getX(i), ev.getY(i)});
+            }
+        } else if (action == MotionEvent.ACTION_MOVE) {
+            float dx = 0, dy = 0;
+            for (int k = 0; k < ev.getPointerCount(); k++) {
+                float[] last = fingers.get(ev.getPointerId(k));
+                if (last == null) continue;
+                dx += ev.getX(k) - last[0];
+                dy += ev.getY(k) - last[1];
+                last[0] = ev.getX(k);
+                last[1] = ev.getY(k);
+            }
+            // En las texturas, y crece hacia arriba
+            if (dx != 0 || dy != 0) {
+                renderer.finger().move(System.nanoTime(), dx / v.getWidth(), -dy / v.getHeight());
+            }
+        } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+            fingers.clear();
+        } else if (action == MotionEvent.ACTION_POINTER_UP) {
+            fingers.remove(ev.getPointerId(i));
+        }
+    }
+
+    /** Se llama desde el hilo GL. */
+    @Override
+    public void onNotice(String text) {
+        ui.post(() -> {
+            if (!isFinishing() && !isDestroyed()) Toast.makeText(this, text, Toast.LENGTH_LONG).show();
+        });
     }
 
     /** Atrás se reenvía al juego; dos veces seguidas (1,5 s) salen de M.I.R.A.G.E. */

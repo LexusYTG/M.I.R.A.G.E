@@ -15,6 +15,9 @@ modificar el juego ni tener su código.
   verse a pantalla completa, con menos trabajo para la GPU.
 - **Generación de fotogramas:** crea imágenes intermedias entre las que
   entrega el juego, para que el movimiento se vea más fluido.
+- **Predicción (GFFP, opcional):** cuando el juego no llega al objetivo elegido (20, 30, 45 o 60 fps),
+  adelanta los fotogramas que faltan. Pensado para juegos frenados por CPU, RAM o swap, con la GPU
+  libre; si la GPU ya está al límite no tiene margen para ayudar.
 
 ## Para qué sirve
 
@@ -33,6 +36,10 @@ visuales. Conviene probar las opciones y quedarse con las que mejor se vean.
 - **SIFG** (Smooth Interpolation and Frame Generation): algoritmo propio de generación de fotogramas.
   Se puede elegir 1.0 o Mini (la 1.0 analizando en chico). Aparte hay una mezcla simple de dos frames, que no es SIFG.
   El banco de pruebas está en [bench](bench/README.md).
+- **GFFP:** algoritmo propio de predicción de fotogramas futuros. Saca el movimiento de las imágenes
+  (el dedo es solo una pista) y aprende cada juego comparando lo que predijo con el fotograma que llega.
+  Mientras aprende por primera vez muestra mezcla simple; después guarda un perfil por juego. Predice
+  hasta medio segundo sin fotogramas reales. Si hay SIFG, interpola por encima.
 - **AMD FidelityFX Super Resolution (FSR):** reescalado de imagen, portado a media precisión para GPU Mali.
 
 ## Cómo se usa

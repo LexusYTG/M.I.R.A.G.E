@@ -1,5 +1,6 @@
 package com.lexus.m.i.r.a.g.e;
 
+import android.content.SharedPreferences;
 import android.graphics.SurfaceTexture;
 import android.opengl.EGL14;
 import android.opengl.EGLConfig;
@@ -26,6 +27,9 @@ import java.util.concurrent.locks.LockSupport;
  * Pipeline: pantalla virtual (SurfaceTexture OES) -> textura baja -> [SIFG] -> [EASU] -> [RCAS] -> pantalla,
  * con fotogramas intermedios opcionales (ver SIFG; el ritmo lo decide Pacer). Usa un hilo EGL propio.
  *
+ * Con GFFP, cuando al juego le faltan fotogramas para el objetivo se predicen (ver Gffp) y entran en
+ * la misma cola que los reales, así que SIFG interpola entre ellos como si fueran del juego.
+ *
  * Para que presentar no sea nunca el cuello de botella:
  * - no se espera a la GPU: comparaciones e imágenes en vuelo se consultan sin bloquear;
  * - la generación va antes o después de reescalar, según se elija; EASU y RCAS van por separado;
@@ -42,6 +46,8 @@ final class ScalerRenderer implements SurfaceTexture.OnFrameAvailableListener, C
         void onSourceSurface(Surface s);
         void onFilterError(String log);
         void onStats(String text);
+        /** Aviso corto para mostrar al usuario. */
+        default void onNotice(String text) {}
     }
 
     private static final String TAG = "MIRAGE";
@@ -50,7 +56,7 @@ final class ScalerRenderer implements SurfaceTexture.OnFrameAvailableListener, C
     private static final long GIVE_UP_NS = 100_000_000L;
     /** Tope de la espera del camino directo: unos dos vsync a 60 Hz. */
     private static final long MAX_WAIT_NS = 32_000_000L;
-    private static final int SLOTS = SIFG.SLOTS;
+    private static final int SLOTS = SIFG.MAX_SLOTS; // tamaño de las listas; en uso, ver slots
 
     private final int srcW, srcH;
     private final float sharpStops;
@@ -66,6 +72,16 @@ final class ScalerRenderer implements SurfaceTexture.OnFrameAvailableListener, C
     private final boolean nearest;       // y ese paso es vecino más cercano en vez de EASU
     private Generator fg;
     private final Pacer pacer;
+
+    // GFFP (predicción)
+    private final Finger finger = new Finger();
+    private int slots = SIFG.SLOTS;   // lugares en uso
+    private int gffpFps;              // 0 = apagado
+    private boolean hold;             // solo GFFP: se muestran fotogramas enteros, sin interpolar
+    private SharedPreferences profiles;
+    private String game;
+    private Gffp gffp;
+    private int predicted;
 
     private EGLDisplay display = EGL14.EGL_NO_DISPLAY;
     private EGLConfig config;
@@ -140,6 +156,19 @@ final class ScalerRenderer implements SurfaceTexture.OnFrameAvailableListener, C
 
     // ---------------------------------------------------------------- llamadas desde la UI
 
+    /** Activa la predicción. Antes de {@link #start()}. {@code hold}: no hay SIFG ni mezcla elegidos. */
+    void gffp(int fps, boolean hold, SharedPreferences profiles, String game) {
+        gffpFps = fps;
+        this.hold = hold;
+        this.profiles = profiles;
+        this.game = game;
+        slots = SIFG.MAX_SLOTS;
+    }
+
+    Finger finger() {
+        return finger;
+    }
+
     void start() {
         thread.start();
         handler = new Handler(thread.getLooper());
@@ -168,6 +197,7 @@ final class ScalerRenderer implements SurfaceTexture.OnFrameAvailableListener, C
     void release() {
         handler.post(() -> {
             released = true;
+            if (gffp != null) gffp.save();
             handler.removeCallbacks(freeLoop);
             if (choreographer != null) choreographer.removeFrameCallback(this);
             destroyWindow();
@@ -258,7 +288,7 @@ final class ScalerRenderer implements SurfaceTexture.OnFrameAvailableListener, C
         GLES30.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES30.GL_TEXTURE_WRAP_S, GLES30.GL_CLAMP_TO_EDGE);
         GLES30.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_CLAMP_TO_EDGE);
 
-        for (int i = 0; i < (generate ? SLOTS : 1); i++) { // sin generar solo se usa el primero
+        for (int i = 0; i < (generate ? slots : 1); i++) { // sin generar solo se usa el primero
             low[i] = Gl.target(srcW, srcH, GLES30.GL_RGBA8, GLES30.GL_LINEAR, 1);
         }
         if (generate) {
@@ -269,6 +299,14 @@ final class ScalerRenderer implements SurfaceTexture.OnFrameAvailableListener, C
             } catch (RuntimeException e) {
                 Log.e(TAG, "Falló la generación de fotogramas", e);
                 cb.onFilterError(e.toString());
+            }
+            if (fg != null && gffpFps > 0) {
+                try {
+                    gffp = new Gffp(srcW, srcH, gffpFps, profiles, game, finger);
+                } catch (RuntimeException e) {
+                    Log.e(TAG, "Falló GFFP", e);
+                    cb.onFilterError(e.toString());
+                }
             }
         }
 
@@ -330,7 +368,7 @@ final class ScalerRenderer implements SurfaceTexture.OnFrameAvailableListener, C
             if (useRcas) easuOut = Gl.target(w, h, GLES30.GL_RGBA8, GLES30.GL_LINEAR, 1);
         }
         if (fg == null || genFirst || !filtering()) return;
-        for (int i = 0; i < SLOTS; i++) full[i] = Gl.target(w, h, GLES30.GL_RGBA8, GLES30.GL_LINEAR, 1);
+        for (int i = 0; i < slots; i++) full[i] = Gl.target(w, h, GLES30.GL_RGBA8, GLES30.GL_LINEAR, 1);
     }
 
     /** Olvida los frames guardados: cambió la superficie o el juego dibuja sin que se vea. */
@@ -342,6 +380,7 @@ final class ScalerRenderer implements SurfaceTexture.OnFrameAvailableListener, C
         ref = waiting = -1;
         shown = -1;
         resetMotion();
+        if (gffp != null) gffp.reset();
     }
 
     private void resetMotion() {
@@ -417,7 +456,7 @@ final class ScalerRenderer implements SurfaceTexture.OnFrameAvailableListener, C
 
     /** Un slot que no esté en uso; si no queda ninguno, se descarta el frame más viejo. */
     private int freeSlot() {
-        for (int i = 0; i < SLOTS; i++) {
+        for (int i = 0; i < slots; i++) {
             if (i != ref && !checking[i] && !pacer.holds(i)) return i;
         }
         if (pacer.size() < 2) return -1;
@@ -437,10 +476,12 @@ final class ScalerRenderer implements SurfaceTexture.OnFrameAvailableListener, C
             System.arraycopy(checks, 1, checks, 0, --nChecks);
             checking[slot] = false;
             if (same == 1) {
-                if (ref == slot) ref = pacer.newestSlot();
+                if (gffp != null) gffp.duplicate(stamp[slot]); // ref se queda: es la misma imagen
+                else if (ref == slot) ref = pacer.newestSlot();
                 continue;
             }
             realCount++;
+            if (gffp != null) learn(slot);
             boolean was = pacer.interpolating();
             pacer.push(slot, stamp[slot], outputPeriod());
             if (was == pacer.interpolating()) continue;
@@ -448,6 +489,51 @@ final class ScalerRenderer implements SurfaceTexture.OnFrameAvailableListener, C
             shown = -1;
             waiting = was ? slot : -1; // al dejar de generar hay que mostrar el más nuevo
         }
+    }
+
+    // ---------------------------------------------------------------- GFFP
+
+    private void learn(int slot) {
+        boolean was = gffp.training();
+        gffp.real(low[slot].tex, stamp[slot]);
+        if (was && !gffp.training()) {
+            resetMotion(); // SIFG arranca sin historia
+            shown = -1;
+            gffp.save();
+            cb.onNotice(Idioma.t("GFFP ya aprendió este juego: empieza a predecir"));
+        }
+    }
+
+    private boolean learning() {
+        return gffp != null && gffp.training();
+    }
+
+    private boolean predicting() {
+        return gffp != null && !gffp.training() && gffp.pending(System.nanoTime());
+    }
+
+    /**
+     * Si toca, predice el fotograma que falta y lo encola con su hora, como si fuera del juego. Con
+     * una comparación en curso se espera: puede ser el fotograma real que se iba a reemplazar.
+     */
+    private void fillGap() {
+        if (gffp == null || gffp.training() || nChecks > 0 || pending > 0) return;
+        long at = gffp.due(System.nanoTime());
+        if (at == 0) return;
+        int slot = freeSlot();
+        if (slot < 0) return;
+        gffp.done();
+        if (!gffp.predict(at, low[slot])) return;
+        ready[slot] = false;
+        fg.pyramid(slot, low[slot].tex);
+        predicted++;
+        boolean was = pacer.interpolating();
+        pacer.push(slot, at, outputPeriod());
+        if (was != pacer.interpolating()) {
+            resetMotion();
+            shown = -1;
+        }
+        waiting = pacer.interpolating() ? -1 : slot; // todavía sin ritmo medido: se muestra ya
     }
 
     // ---------------------------------------------------------------- ritmo
@@ -479,7 +565,10 @@ final class ScalerRenderer implements SurfaceTexture.OnFrameAvailableListener, C
         lastVsync = frameTime;
 
         pacer.unbounded(unbounded());
-        if (fg != null) resolveChecks();
+        if (fg != null) {
+            resolveChecks();
+            fillGap();
+        }
         if (fg != null && pacer.interpolating() && unbounded()) {
             if (!looping) {
                 looping = true;
@@ -501,7 +590,7 @@ final class ScalerRenderer implements SurfaceTexture.OnFrameAvailableListener, C
         report();
 
         // Se sigue mientras quede algo por hacer o el juego esté dibujando
-        boolean unfinished = nChecks > 0 || waiting >= 0
+        boolean unfinished = nChecks > 0 || waiting >= 0 || predicting()
                 || (pacer.interpolating() && (pacer.size() > 1 || shown != pacer.seq(0)));
         if (unfinished || nVsyncs < vsyncs.length || System.nanoTime() - arrival < Pacer.PAUSE_NS) tick();
     }
@@ -528,8 +617,10 @@ final class ScalerRenderer implements SurfaceTexture.OnFrameAvailableListener, C
             return;
         }
         resolveChecks();
+        fillGap();
         if (!pacer.interpolating()
-                || (nChecks == 0 && pacer.size() < 2 && System.nanoTime() - arrival > Pacer.PAUSE_NS)) {
+                || (nChecks == 0 && pacer.size() < 2 && System.nanoTime() - arrival > Pacer.PAUSE_NS
+                && !predicting())) {
             looping = false; // el juego paró: doFrame lo vuelve a arrancar
             tick();
             return;
@@ -575,6 +666,7 @@ final class ScalerRenderer implements SurfaceTexture.OnFrameAvailableListener, C
             return;
         }
         float t = pacer.phase();
+        if (hold && !learning()) t = t < 1 ? 0 : 1; // solo GFFP: fotogramas enteros
         double what = (double) pacer.seq(0) + t; // en float se perdería precisión
         if (what == shown) return; // ya está en pantalla
         shown = what;
@@ -594,6 +686,7 @@ final class ScalerRenderer implements SurfaceTexture.OnFrameAvailableListener, C
             }
         }
         if (n < 2) return;
+        if (hold || learning()) return; // no se interpola con movimiento: nada que estimar
         long current = pacer.seq(1);
         if (current != estSeq && current != prevSeq) motion(pacer.slot(0), pacer.slot(1), current);
         else if (n > 2 && current == estSeq) motion(pacer.slot(1), pacer.slot(2), pacer.seq(2));
@@ -673,6 +766,17 @@ final class ScalerRenderer implements SurfaceTexture.OnFrameAvailableListener, C
 
     private void showGenerated(float t) {
         int a = pacer.slot(0), b = pacer.slot(1);
+        if (learning()) { // mientras GFFP aprende: mezcla simple, sin gastar en SIFG
+            SIFG simple = (SIFG) fg;
+            if (genFirst && filtering()) {
+                simple.blend(t, low[a].tex, low[b].tex, mid.fbo, srcW, srcH);
+                filter(mid.tex, 0);
+            } else {
+                simple.blend(t, image(a), image(b), 0, outW, outH);
+            }
+            swap();
+            return;
+        }
         boolean older = motion(a, b, pacer.seq(1));
         if (genFirst && filtering()) { // generar y después reescalar
             fg.interpolate(t, low[a].tex, low[b].tex, mid.fbo, srcW, srcH, older);
@@ -756,15 +860,20 @@ final class ScalerRenderer implements SurfaceTexture.OnFrameAvailableListener, C
             String text = String.format(Locale.US, Idioma.t("juego %.0f → salida %.0f fps · panel %.0f Hz"),
                     realCount / seconds, outCount / seconds, 1e9 / vsync);
             if (fg != null) {
-                if (targetFps > 0) text += String.format(Locale.US, Idioma.t(" · objetivo %d"), targetFps);
+                if (targetFps > 0 && !hold) text += String.format(Locale.US, Idioma.t(" · objetivo %d"), targetFps);
                 if (targetFps == 0 && pacer.interpolating() && realCount > 0) {
                     text += String.format(Locale.US, " · x%.1f", outCount / (double) realCount);
                 }
             }
+            if (gffp != null) {
+                text += gffp.training()
+                        ? String.format(Locale.US, Idioma.t(" · GFFP aprendiendo %d %%"), gffp.progress())
+                        : String.format(Locale.US, " · GFFP %d (+%.0f/s)", gffpFps, predicted / seconds);
+            }
             cb.onStats(text);
         }
         statsStart = now;
-        realCount = outCount = 0;
+        realCount = outCount = predicted = 0;
     }
 
     // ---------------------------------------------------------------- shaders
