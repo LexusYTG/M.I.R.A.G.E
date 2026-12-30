@@ -55,15 +55,31 @@ final class BenchPipeline {
         return Gl.target(w, h, GLES30.GL_RGBA8, GLES30.GL_LINEAR, 1);
     }
 
-    /**
-     * Un frame del juego, presentado en pantalla. Devuelve cuántas imágenes salieron (1, o el
-     * multiplicador generando).
-     */
+    /** Donde tiene que quedar la próxima imagen base antes de {@link #emit}. */
+    Gl.Target next() {
+        return low[fg == null ? 0 : (int) (n % SIFG.SLOTS)];
+    }
+
+    /** Un frame del juego en el instante {@code time} del recorrido, copiado a {@code out}. */
+    void game(float time, Gl.Target out) {
+        scene.render(time);
+        draw(pBlit, scene.color.tex, out.fbo, out.w, out.h); // la copia del frame
+    }
+
     int frame(Runnable present) {
-        scene.render(n / 30f); // mismo movimiento por frame en todos los modos
+        return frame(n / 30f, present);
+    }
+
+    /** Un frame del juego, presentado en pantalla. Devuelve cuántas imágenes salieron. */
+    int frame(float time, Runnable present) {
+        game(time, next());
+        return emit(present);
+    }
+
+    /** Presenta lo que haya en {@link #next}: tal cual, o interpolando desde la imagen anterior. */
+    int emit(Runnable present) {
         int slot = fg == null ? 0 : (int) (n % SIFG.SLOTS);
         int prev = (slot + SIFG.SLOTS - 1) % SIFG.SLOTS;
-        draw(pBlit, scene.color.tex, low[slot].fbo, low[slot].w, low[slot].h); // la copia del frame
         if (fg == null) {
             filter(low[slot].tex, 0);
             present.run();
