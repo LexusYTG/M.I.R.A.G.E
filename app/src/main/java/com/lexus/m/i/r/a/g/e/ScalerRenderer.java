@@ -48,6 +48,8 @@ final class ScalerRenderer implements SurfaceTexture.OnFrameAvailableListener, C
         void onStats(String text);
         /** Aviso corto para mostrar al usuario. */
         default void onNotice(String text) {}
+        /** Estado de Training; value: segundos que faltan (-1: a mano); aprendiendo, porcentaje (o segundos, si se corta a mano). */
+        default void onTraining(int state, int value) {}
     }
 
     private static final String TAG = "MIRAGE";
@@ -82,6 +84,10 @@ final class ScalerRenderer implements SurfaceTexture.OnFrameAvailableListener, C
     private String game;
     private Gffp gffp;
     private int predicted;
+    private int trainDelay, trainSeconds;
+    private float boost;
+    private boolean relearn;
+    private int sentState = -1, sentValue;
 
     private EGLDisplay display = EGL14.EGL_NO_DISPLAY;
     private EGLConfig config;
@@ -157,12 +163,34 @@ final class ScalerRenderer implements SurfaceTexture.OnFrameAvailableListener, C
     // ---------------------------------------------------------------- llamadas desde la UI
 
     /** Activa la predicción. Antes de {@link #start()}. {@code hold}: no hay SIFG ni mezcla elegidos. */
-    void gffp(int fps, boolean hold, SharedPreferences profiles, String game) {
+    void gffp(int fps, boolean hold, SharedPreferences profiles, String game,
+              int trainDelay, int trainSeconds, float boost, boolean relearn) {
+        this.trainDelay = trainDelay;
+        this.trainSeconds = trainSeconds;
+        this.boost = boost;
+        this.relearn = relearn;
         gffpFps = fps;
         this.hold = hold;
         this.profiles = profiles;
         this.game = game;
         slots = SIFG.MAX_SLOTS;
+    }
+
+    /** El botón en pantalla: empieza a aprender ya. */
+    void startTraining() {
+        handler.post(() -> {
+            if (gffp == null) return;
+            gffp.startTraining();
+            trainingStatus();
+        });
+    }
+
+    void finishTraining() {
+        handler.post(() -> {
+            if (gffp == null) return;
+            gffp.finishTraining();
+            trainingStatus();
+        });
     }
 
     Finger finger() {
@@ -302,7 +330,8 @@ final class ScalerRenderer implements SurfaceTexture.OnFrameAvailableListener, C
             }
             if (fg != null && gffpFps > 0) {
                 try {
-                    gffp = new Gffp(srcW, srcH, gffpFps, profiles, game, finger);
+                    gffp = new Gffp(srcW, srcH, gffpFps, profiles, game, finger,
+                            trainDelay, trainSeconds, boost, relearn);
                 } catch (RuntimeException e) {
                     Log.e(TAG, "Falló GFFP", e);
                     cb.onFilterError(e.toString());
@@ -380,7 +409,10 @@ final class ScalerRenderer implements SurfaceTexture.OnFrameAvailableListener, C
         ref = waiting = -1;
         shown = -1;
         resetMotion();
-        if (gffp != null) gffp.reset();
+        if (gffp != null) {
+            gffp.reset(); // puede cerrar la última comparación
+            trainingStatus();
+        }
     }
 
     private void resetMotion() {
@@ -494,22 +526,36 @@ final class ScalerRenderer implements SurfaceTexture.OnFrameAvailableListener, C
     // ---------------------------------------------------------------- GFFP
 
     private void learn(int slot) {
-        boolean was = gffp.training();
         gffp.real(low[slot].tex, stamp[slot]);
-        if (was && !gffp.training()) {
+        trainingStatus();
+    }
+
+    /** Avisa a la UI cuando cambia el estado del aprendizaje. */
+    private void trainingStatus() {
+        int state = gffp.state();
+        int value = state == Training.WAITING ? gffp.secondsLeft()
+                : state != Training.LEARNING ? 0
+                : trainSeconds < 0 ? gffp.learnedSeconds() : gffp.progress();
+        if (state == sentState && value == sentValue) return;
+        if (state != sentState) {
             resetMotion(); // SIFG arranca sin historia
             shown = -1;
-            gffp.save();
-            cb.onNotice(Idioma.t("GFFP ya aprendió este juego: empieza a predecir"));
+            if (state == Training.DONE && sentState == Training.LEARNING) {
+                gffp.save();
+                cb.onNotice(Idioma.t("GFFP ya aprendió este juego: empieza a predecir"));
+            }
         }
+        sentState = state;
+        sentValue = value;
+        cb.onTraining(state, value);
     }
 
     private boolean learning() {
-        return gffp != null && gffp.training();
+        return gffp != null && gffp.state() == Training.LEARNING;
     }
 
     private boolean predicting() {
-        return gffp != null && !gffp.training() && gffp.pending(System.nanoTime());
+        return gffp != null && gffp.state() == Training.DONE && gffp.pending(System.nanoTime());
     }
 
     /**
@@ -517,7 +563,7 @@ final class ScalerRenderer implements SurfaceTexture.OnFrameAvailableListener, C
      * una comparación en curso se espera: puede ser el fotograma real que se iba a reemplazar.
      */
     private void fillGap() {
-        if (gffp == null || gffp.training() || nChecks > 0 || pending > 0) return;
+        if (gffp == null || gffp.state() != Training.DONE || nChecks > 0 || pending > 0) return;
         long at = gffp.due(System.nanoTime());
         if (at == 0) return;
         int slot = freeSlot();
@@ -866,9 +912,11 @@ final class ScalerRenderer implements SurfaceTexture.OnFrameAvailableListener, C
                 }
             }
             if (gffp != null) {
-                text += gffp.training()
-                        ? String.format(Locale.US, Idioma.t(" · GFFP aprendiendo %d %%"), gffp.progress())
-                        : String.format(Locale.US, " · GFFP %d (+%.0f/s)", gffpFps, predicted / seconds);
+                if (gffp.state() == Training.LEARNING) {
+                    text += String.format(Locale.US, Idioma.t(" · GFFP aprendiendo %d %%"), gffp.progress());
+                } else if (gffp.state() == Training.DONE) {
+                    text += String.format(Locale.US, " · GFFP %d (+%.0f/s)", gffpFps, predicted / seconds);
+                }
             }
             cb.onStats(text);
         }

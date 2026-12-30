@@ -35,14 +35,14 @@ final class Gffp {
     private final int pCopy, pLuma, pSearch, pMedian, pHud, pPredict, pEvaluate;
     private final int[] pbo = new int[1];
 
-    private final ByteBuffer weights = ByteBuffer.allocateDirect(GffpModel.REGIONS * 4).order(ByteOrder.nativeOrder());
+    private final ByteBuffer weights = ByteBuffer.allocateDirect(GffpModel.FINE * 4).order(ByteOrder.nativeOrder());
     private final byte[] pixels = new byte[ATLAS_W * CELL_H * 4];
-    private final float[] error = new float[GffpModel.REGIONS * GffpModel.N];
-    private final int[] count = new int[GffpModel.REGIONS];
+    private final float[] error = new float[GffpModel.FINE * GffpModel.N];
+    private final int[] count = new int[GffpModel.FINE];
     private final int[] histX = new int[256], histY = new int[256];
     private final float[] then = new float[2], now = new float[2];
 
-    private int cur, nLuma, newest, nFields, hudSet, skipped;
+    private int cur, nLuma, newest, nFields, hudSet;
     private long time;              // del último fotograma real
     private long fence;             // evaluación que la GPU todavía no terminó
     private long evalFrom, evalTo;  // intervalo medido en esa evaluación
@@ -50,17 +50,27 @@ final class Gffp {
     private final GapFiller filler;
     private final GffpModel model = new GffpModel();
     private final Finger finger;
+    private final Training training;
+    private final float boost; // agresividad: estira el movimiento al dibujar, no al aprender
     private final SharedPreferences store;
     private final String game;
     private long saved;
     private boolean dirty;
 
-    Gffp(int srcW, int srcH, int fps, SharedPreferences store, String game, Finger finger) {
+    Gffp(int srcW, int srcH, int fps, SharedPreferences store, String game, Finger finger,
+         int delaySeconds, int trainSeconds, float boost, boolean relearn) {
         this.store = store;
         this.game = game;
         this.finger = finger;
         filler = new GapFiller(fps);
+        this.boost = boost;
+        // Sin ":done" el perfil es de antes y pudo aprender de la carga: se empieza de cero
+        if (relearn || !store.contains(game + ":done")) {
+            store.edit().remove(game).remove(game + ":ns").remove(game + ":done").apply();
+        }
         model.load(store.getString(game, null));
+        training = new Training(delaySeconds * GapFiller.SECOND, trainSeconds * GapFiller.SECOND,
+                store.getLong(game + ":ns", 0), store.getBoolean(game + ":done", false));
 
         float shrink = Math.min(1f, MAX_SIDE / (float) Math.max(srcW, srcH));
         aw = Math.max(64, Math.round(srcW * shrink));
@@ -104,7 +114,7 @@ final class Gffp {
         profile = id[0];
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0);
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, profile);
-        GLES30.glTexStorage2D(GLES30.GL_TEXTURE_2D, 1, GLES30.GL_RGBA8, GffpModel.COLS, GffpModel.ROWS);
+        GLES30.glTexStorage2D(GLES30.GL_TEXTURE_2D, 1, GLES30.GL_RGBA8, GffpModel.COLS, GffpModel.ROWS * GffpModel.BINS);
         GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_LINEAR);
         GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_LINEAR);
         GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_S, GLES30.GL_CLAMP_TO_EDGE);
@@ -131,12 +141,31 @@ final class Gffp {
 
     // ---------------------------------------------------------------- lo que pregunta el renderer
 
-    boolean training() {
-        return model.training();
+    /** Training.WAITING, LEARNING o DONE. */
+    int state() {
+        return training.state();
+    }
+
+    void startTraining() {
+        training.start();
+    }
+
+    void finishTraining() {
+        if (training.state() != Training.LEARNING) return;
+        training.finish();
+        dirty = true; // que save() lo guarde como terminado
+    }
+
+    int learnedSeconds() {
+        return (int) (training.learned() / GapFiller.SECOND);
+    }
+
+    int secondsLeft() {
+        return training.secondsLeft(System.nanoTime());
     }
 
     int progress() {
-        return model.progress();
+        return training.progress(model.progress());
     }
 
     long due(long at) {
@@ -169,7 +198,9 @@ final class Gffp {
     void save() {
         if (!dirty) return;
         dirty = false;
-        store.edit().putString(game, model.serialize()).apply();
+        store.edit().putString(game, model.serialize())
+                .putLong(game + ":ns", training.learned())
+                .putBoolean(game + ":done", training.state() == Training.DONE).apply();
     }
 
     // ---------------------------------------------------------------- fotograma real
@@ -181,6 +212,11 @@ final class Gffp {
         if (time != 0 && (dt <= 0 || dt >= GapFiller.SECOND)) nLuma = nFields = 0;
         filler.real(at);
         time = at;
+        training.frame(at);
+        if (training.state() == Training.WAITING) { // cargando: ni se analiza ni se aprende
+            nLuma = nFields = 0;
+            return;
+        }
 
         GLES30.glUseProgram(pCopy);
         Gl.pass(color);
@@ -200,8 +236,8 @@ final class Gffp {
         if (nLuma < 2) return;
         estimate(dt);
 
-        // Aprendiendo se comparan todos; después, uno de cada cuatro alcanza para seguir ajustando
-        if (nFields >= 3 && fence == 0 && (model.training() || ++skipped % 4 == 0)) evaluate();
+        // Se sigue aprendiendo siempre, también mientras predice
+        if (nFields >= 3 && fence == 0) evaluate();
         if (dirty && at - saved > SAVE_NS) {
             saved = at;
             save();
@@ -256,6 +292,7 @@ final class Gffp {
         Gl.texture(2, hud[mask].tex);
         Gl.f2(program, "uAnalysis", aw, ah);
         Gl.f2(program, "uFieldMap", lw[1] / (search[1].w * 4f), lh[1] / (search[1].h * 4f));
+        Gl.f1(program, "uPerSecond", 1e9f / fieldDt[f]);
         Gl.f1(program, "uRatio", Math.max(0.25f, Math.min(4f, ratio)));
     }
 
@@ -263,8 +300,8 @@ final class Gffp {
      * Instante en unidades del intervalo {@code dt}. Sigue derecho durante un intervalo (o 150 ms, si
      * es más) y después se frena: nunca pasa del doble, en vez de salir disparado.
      */
-    private static float damp(long at, long dt) {
-        float tau = at / (float) dt, straight = Math.max(1, STRAIGHT_NS / (float) dt);
+    private static float damp(long at, long dt, long straightNs) {
+        float tau = at / (float) dt, straight = Math.max(1, straightNs / (float) dt);
         return tau <= straight ? tau : straight * (2 - (float) Math.exp(1 - tau / straight));
     }
 
@@ -279,7 +316,9 @@ final class Gffp {
         motion(pPredict, newest, previous, hudSet, dt / (float) fieldDt[previous]);
         Gl.texture(3, color.tex);
         Gl.texture(4, profile);
-        Gl.f1(pPredict, "uTau", damp(at - time, dt));
+        // Con más agresividad también sigue derecho más tiempo antes de frenar
+        long straight = (long) (STRAIGHT_NS * Math.max(1, boost));
+        Gl.f1(pPredict, "uTau", damp(at - time, dt, straight) * boost);
 
         // Dedo: solo lo que cambió respecto del intervalo en que se midió el movimiento
         int lag = model.fingerLag();
@@ -289,7 +328,8 @@ final class Gffp {
         float seconds = (at - time) / 1e9f;
         float sx = model.fingerGain(lag, 0) * (now[0] - then[0]) * seconds;
         float sy = model.fingerGain(lag, 1) * (now[1] - then[1]) * seconds;
-        Gl.f2(pPredict, "uShift", Math.max(-0.15f, Math.min(0.15f, sx)), Math.max(-0.15f, Math.min(0.15f, sy)));
+        Gl.f2(pPredict, "uShift", boost * Math.max(-0.15f, Math.min(0.15f, sx)),
+                boost * Math.max(-0.15f, Math.min(0.15f, sy)));
 
         Gl.pass(out);
         Gl.draw();
@@ -306,7 +346,7 @@ final class Gffp {
         Gl.texture(3, luma[cur ^ 1][2].tex);
         Gl.texture(4, luma[cur][2].tex);
         Gl.texture(5, field[newest].tex);
-        Gl.f1(pEvaluate, "uTau", damp(fieldDt[newest], fieldDt[before]));
+        Gl.f1(pEvaluate, "uTau", damp(fieldDt[newest], fieldDt[before], STRAIGHT_NS));
         for (int c = 0; c < GffpModel.N; c++) {
             Gl.f2(pEvaluate, "uCandidate[" + c + "]", GffpModel.CANDIDATES[c][0], GffpModel.CANDIDATES[c][1]);
         }
@@ -348,13 +388,14 @@ final class Gffp {
         java.util.Arrays.fill(histY, 0);
         long mismatch = 0;
         for (int y = 0; y < CELL_H; y++) {
-            int row = y * GffpModel.ROWS / CELL_H * GffpModel.COLS;
             for (int x = 0; x < ATLAS_W; x++) {
                 int i = (y * ATLAS_W + x) * 4, c = x / CELL_W;
                 if (c < GffpModel.N) {
-                    int r = row + (x % CELL_W) * GffpModel.COLS / CELL_W;
-                    error[r * GffpModel.N + c] += pixels[i] & 0xFF;
-                    if (c == 0) count[r]++;
+                    int bin = ((pixels[i + 1] & 0xFF) + 42) / 85; // velocidad de esa muestra
+                    int at = (bin * GffpModel.ROWS + y * GffpModel.ROWS / CELL_H) * GffpModel.COLS
+                            + (x % CELL_W) * GffpModel.COLS / CELL_W;
+                    error[at * GffpModel.N + c] += pixels[i] & 0xFF;
+                    if (c == 0) count[at]++;
                 } else {
                     histX[pixels[i] & 0xFF]++;
                     histY[pixels[i + 1] & 0xFF]++;
@@ -363,10 +404,7 @@ final class Gffp {
             }
         }
         if (mismatch / (255f * 4 * CELL_W * CELL_H) > 0.09f) return; // cambio de escena: no enseña nada
-        for (int r = 0; r < GffpModel.REGIONS; r++) {
-            for (int c = 0; c < GffpModel.N; c++) error[r * GffpModel.N + c] /= count[r] * 255f * 4;
-        }
-        model.learn(error);
+        if (model.learn(error, count)) training.sample(evalTo, model.progress());
 
         // La cámara: la mediana del movimiento, en pantallas por segundo
         long span = evalTo - evalFrom;
@@ -391,16 +429,17 @@ final class Gffp {
     }
 
     private void uploadProfile() {
-        for (int r = 0; r < GffpModel.REGIONS; r++) {
-            weights.put(r * 4, (byte) Math.round(Math.max(0, Math.min(1, model.gain[r] / 1.5f)) * 255));
-            weights.put(r * 4 + 1, (byte) Math.round(Math.max(0, Math.min(1, (model.accel[r] + 1) / 2)) * 255));
+        for (int r = 0; r < GffpModel.FINE; r++) {
+            int c = model.cellOf(r);
+            weights.put(r * 4, (byte) Math.round(Math.max(0, Math.min(1, model.gain[c] / 1.5f)) * 255));
+            weights.put(r * 4 + 1, (byte) Math.round(Math.max(0, Math.min(1, (model.accel[c] + 1) / 2)) * 255));
             weights.put(r * 4 + 2, (byte) 0);
             weights.put(r * 4 + 3, (byte) 255);
         }
         weights.position(0);
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0);
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, profile);
-        GLES30.glTexSubImage2D(GLES30.GL_TEXTURE_2D, 0, 0, 0, GffpModel.COLS, GffpModel.ROWS,
+        GLES30.glTexSubImage2D(GLES30.GL_TEXTURE_2D, 0, 0, 0, GffpModel.COLS, GffpModel.ROWS * GffpModel.BINS,
                 GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, weights);
     }
 
@@ -445,7 +484,8 @@ void main() {
 }
 """;
 
-    // La misma cuenta para predecir y para evaluar: lo que se aprende es lo que se dibuja
+    // La misma cuenta para predecir y para evaluar. La agresividad solo entra al predecir: si entrara
+    // al evaluar, el perfil aprendería a compensarla y la anularía
     private static final String MOTION = """
 precision highp float;
 precision highp int;
@@ -455,6 +495,13 @@ uniform sampler2D uPrevField;  // el del par anterior
 uniform sampler2D uHud;
 uniform vec2 uAnalysis, uFieldMap;
 uniform float uRatio;          // duración del último par / duración del anterior
+uniform float uPerSecond;      // 1 / duración del último par en segundos
+
+// Quieto, lento, medio o rápido (pantallas por segundo)
+float speedBin(vec2 at) {
+    float s = length(textureLod(uField, at * uFieldMap, 0.0).xy / uAnalysis) * uPerSecond;
+    return step(0.05, s) + step(0.2, s) + step(0.8, s);
+}
 
 vec2 motion(vec2 at, float gain, float accel) {
     vec3 f = textureLod(uField, at * uFieldMap, 0.0).xyz;
@@ -489,7 +536,8 @@ out vec4 fragColor;
 void main() {
     vec2 p = vUv;
     if (!cut() && !overlay(vUv)) {
-        vec2 profile = textureLod(uProfile, vUv, 0.0).rg;
+        float row = speedBin(vUv) * 8.0 + clamp(vUv.y * 8.0, 0.5, 7.5); // sin mezclar velocidades
+        vec2 profile = textureLod(uProfile, vec2(vUv.x, row / 32.0), 0.0).rg;
         float gain = profile.r * 1.5;
         p = source(vUv, gain, profile.g * 2.0 - 1.0, uTau) - uShift * min(gain, 1.0);
         if (overlay(p)) p = vUv; // no arrastrar el HUD sobre el fondo
@@ -519,7 +567,7 @@ void main() {
         if (overlay(p)) p = uv;
     }
     float e = abs(textureLod(uPrevY, mirror(p), 0.0).r - textureLod(uNowY, uv, 0.0).r);
-    fragColor = vec4(min(e * 4.0, 1.0));
+    fragColor = vec4(min(e * 4.0, 1.0), speedBin(uv) / 3.0, 0.0, 1.0);
 }
 """;
 }

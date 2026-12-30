@@ -36,6 +36,7 @@ import android.content.pm.ActivityInfo;
 import android.widget.FrameLayout;
 import android.widget.Toast;
 
+import java.util.Locale;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -63,6 +64,7 @@ public class ViewerActivity extends Activity implements ScalerRenderer.Callback,
     private volatile boolean closed; // la actividad se destruyó: dejar de vigilar el juego
     private Display.Mode outMode;
     private int gffp;
+    private TextView learn; // botón de aprendizaje de GFFP; desaparece al terminar
     private final SparseArray<float[]> fingers = new SparseArray<>(); // dedos que pueden mover la cámara
 
     private final ServiceConnection conn = new ServiceConnection() {
@@ -119,7 +121,10 @@ public class ViewerActivity extends Activity implements ScalerRenderer.Callback,
                 getIntent().getBooleanExtra("fgq", false), hold || getIntent().getBooleanExtra("lite", false),
                 getIntent().getBooleanExtra("mini", false),
                 showStats, outMode.getRefreshRate(), this);
-        if (gffp > 0) renderer.gffp(gffp, hold, getSharedPreferences("gffp", MODE_PRIVATE), pkg);
+        if (gffp > 0) renderer.gffp(gffp, hold, getSharedPreferences("gffp", MODE_PRIVATE), pkg,
+                getIntent().getIntExtra("gffpdelay", 60), getIntent().getIntExtra("gffptrain", 60),
+                getIntent().getIntExtra("gffpboost", 125) / 100f,
+                b == null && getIntent().getBooleanExtra("relearn", false));
         SurfaceView screen = new SurfaceView(this);
         screen.getHolder().addCallback(this);
         if (compositorScales) screen.getHolder().setFixedSize(srcW, srcH);
@@ -138,6 +143,25 @@ public class ViewerActivity extends Activity implements ScalerRenderer.Callback,
             int margin = Math.round(28 * getResources().getDisplayMetrics().density);
             at.setMargins(margin, margin / 4, 0, 0);
             root.addView(stats, at);
+        }
+        if (gffp > 0) {
+            learn = new TextView(this);
+            learn.setTextColor(0xFFFFFFFF);
+            learn.setBackgroundColor(0x99000000);
+            learn.setTextSize(13);
+            float dp = getResources().getDisplayMetrics().density;
+            learn.setPadding((int) (14 * dp), (int) (10 * dp), (int) (14 * dp), (int) (10 * dp));
+            learn.setVisibility(View.GONE);
+            learn.setOnClickListener(v -> renderer.startTraining());
+            // Mantener apretado: un toque sin querer jugando no corta el aprendizaje
+            learn.setOnLongClickListener(v -> {
+                renderer.finishTraining();
+                return true;
+            });
+            FrameLayout.LayoutParams at = new FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT,
+                    FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.CENTER_HORIZONTAL);
+            at.topMargin = (int) (8 * dp);
+            root.addView(learn, at);
         }
         setContentView(root);
         // Los toques llegan apenas ocurren, sin agruparlos por vsync
@@ -373,6 +397,27 @@ public class ViewerActivity extends Activity implements ScalerRenderer.Callback,
         } else if (action == MotionEvent.ACTION_POINTER_UP) {
             fingers.remove(ev.getPointerId(i));
         }
+    }
+
+    /** Se llama desde el hilo GL. */
+    @Override
+    public void onTraining(int state, int value) {
+        ui.post(() -> {
+            if (learn == null) return;
+            if (state == Training.DONE) {
+                learn.setVisibility(View.GONE);
+                return;
+            }
+            learn.setVisibility(View.VISIBLE);
+            learn.setLongClickable(state == Training.LEARNING);
+            boolean manualStop = getIntent().getIntExtra("gffptrain", 60) < 0;
+            learn.setText(state == Training.LEARNING
+                    ? manualStop
+                    ? String.format(Locale.US, Idioma.t("Aprendiendo %d:%02d · mantené para terminar"), value / 60, value % 60)
+                    : String.format(Locale.US, Idioma.t("Aprendiendo %d %% · mantené para terminar"), value)
+                    : value < 0 ? Idioma.t("Tocá para aprender")
+                    : String.format(Locale.US, Idioma.t("Aprende en %d s · tocá para empezar"), value));
+        });
     }
 
     /** Se llama desde el hilo GL. */

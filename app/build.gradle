@@ -11,8 +11,8 @@ android {
         applicationId 'com.lexus.m.i.r.a.g.e'
         minSdk 30
         targetSdk 37
-        versionCode 1
-        versionName '1.0'
+        versionCode 21
+        versionName '1.2'
     }
 
 

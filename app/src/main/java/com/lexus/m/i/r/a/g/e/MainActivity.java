@@ -35,6 +35,9 @@ public class MainActivity extends Activity {
     private int scale, target, maxHz; // target 0 = adaptativo
     private boolean gffp;
     private int gffpFps;
+    private int gffpDelay, gffpTrain, gffpBoost; // segundos (-1: a mano), segundos, %
+    private boolean relearn; // solo para el próximo inicio
+    private static final int[] DELAYS = {-1, 0, 30, 60, 120}, TRAINS = {0, 60, 120, -1}, BOOSTS = {100, 125, 150, 175};
     private boolean land, picking, showFps, bilinear, nearest, easu, rcas, fg, mini, lite, genFirst;
     private Ui ui;
 
@@ -65,6 +68,9 @@ public class MainActivity extends Activity {
         genFirst = prefs.getBoolean("genfirst", false);
         gffp = prefs.getBoolean("gffp", false);
         gffpFps = prefs.getInt("gffpfps", 30);
+        gffpDelay = prefs.getInt("gffpdelay", 60);
+        gffpTrain = prefs.getInt("gffptrain", 60);
+        gffpBoost = prefs.getInt("gffpboost", 125);
         maxHz = Math.max(MAX_TARGET, maxRefresh()); // el objetivo puede superar al panel
         target = Math.min(maxHz, prefs.getInt("tgt", gen == 2 ? prefs.getInt("target", 90) : 0));
         PackageManager pm = getPackageManager();
@@ -120,12 +126,72 @@ public class MainActivity extends Activity {
     @SuppressWarnings("deprecation")
     public void onBackPressed() { if (picking) pick(false); else super.onBackPressed(); }
 
+    private static final int EXPORT = 10, IMPORT = 11;
+
+    private void toast(String text) {
+        Toast.makeText(this, text, Toast.LENGTH_LONG).show();
+    }
+
+    private void exportProfile() {
+        if (app == null || !getSharedPreferences("gffp", MODE_PRIVATE).getBoolean(app.pkg + ":done", false)) {
+            toast(Idioma.t("Este juego todavía no tiene un perfil entrenado"));
+            return;
+        }
+        prefs.edit().putString("export", app.pkg).apply(); // sobrevive si Android recrea la actividad
+        startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                .setType("application/octet-stream").putExtra(Intent.EXTRA_TITLE, app.pkg + ".gffp"), EXPORT);
+    }
+
+    private void importProfile() {
+        if (app == null) return;
+        prefs.edit().putString("import", app.pkg).apply(); // va al juego elegido, venga de donde venga
+        startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                .setType("*/*"), IMPORT);
+    }
+
+    @Override
+    @SuppressWarnings("deprecation")
+    protected void onActivityResult(int request, int result, Intent data) {
+        super.onActivityResult(request, result, data);
+        if (result != RESULT_OK || data == null || data.getData() == null) return;
+        SharedPreferences store = getSharedPreferences("gffp", MODE_PRIVATE);
+        try {
+            if (request == EXPORT) {
+                String pkg = prefs.getString("export", ""), model = store.getString(pkg, null);
+                if (model == null) return;
+                try (java.io.OutputStream out = getContentResolver().openOutputStream(data.getData(), "wt")) {
+                    out.write(GffpModel.export(pkg, model).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                }
+                toast(Idioma.t("Perfil exportado"));
+            } else if (request == IMPORT) {
+                byte[] buffer = new byte[1 << 20]; // un perfil x16 ocupa decenas de KB
+                int size = 0, read;
+                try (java.io.InputStream in = getContentResolver().openInputStream(data.getData())) {
+                    while (size < buffer.length && (read = in.read(buffer, size, buffer.length - size)) > 0) size += read;
+                }
+                String[] file = GffpModel.parse(new String(buffer, 0, size, java.nio.charset.StandardCharsets.UTF_8));
+                if (file == null) {
+                    toast(Idioma.t("Ese archivo no es un perfil de GFFP"));
+                    return;
+                }
+                String to = prefs.getString("import", file[0]);
+                store.edit().putString(to, file[1]).putBoolean(to + ":done", true).remove(to + ":ns").apply();
+                relearn = false; // si no, el próximo inicio lo borraría
+                ui.invalidate();
+                toast(String.format(Locale.US, Idioma.t("Perfil importado: %s"), file[0] + " → " + to));
+            }
+        } catch (java.io.IOException | RuntimeException e) {
+            toast(Idioma.t("No se pudo usar el archivo: ") + e);
+        }
+    }
+
     private void launch() {
         App a = app;
         prefs.edit().putInt("scale", scale).putBoolean("land", land).putBoolean("fps", showFps)
                 .putBoolean("bil", bilinear).putBoolean("near", nearest).putBoolean("easu", easu).putBoolean("rcas", rcas)
                 .putBoolean("fg", fg).putBoolean("lite", lite).putBoolean("mini", mini).putInt("tgt", target).putBoolean("genfirst", genFirst)
-                .putBoolean("gffp", gffp).putInt("gffpfps", gffpFps)
+                .putBoolean("gffp", gffp).putInt("gffpfps", gffpFps).putInt("gffpdelay", gffpDelay)
+                .putInt("gffptrain", gffpTrain).putInt("gffpboost", gffpBoost)
                 .putString("comp", a.comp).apply();
         startActivity(new Intent(this, ViewerActivity.class)
                 .putExtra("pkg", a.pkg).putExtra("comp", a.comp)
@@ -136,7 +202,10 @@ public class MainActivity extends Activity {
                 .putExtra("mini", mini).putExtra("genfirst", genFirst)
                 .putExtra("target", target)
                 .putExtra("gffp", gffp ? gffpFps : 0)
+                .putExtra("gffpdelay", gffpDelay).putExtra("gffptrain", gffpTrain)
+                .putExtra("gffpboost", gffpBoost).putExtra("relearn", relearn)
                 .putExtra("fps", showFps));
+        relearn = false;
     }
 
     @Override
@@ -504,6 +573,25 @@ public class MainActivity extends Activity {
                         if (GFFP_FPS[i] == gffpFps) selected = i;
                     }
                     segments(c, names, selected, n -> gffpFps = GFFP_FPS[n]);
+                    label(c, Idioma.t("Empezar a aprender"));
+                    segments(c, new String[]{Idioma.t("A mano"), "0 s", "30 s", "1 min", "2 min"},
+                            index(DELAYS, gffpDelay), n -> gffpDelay = DELAYS[n]);
+                    label(c, Idioma.t("Duración del aprendizaje"));
+                    segments(c, new String[]{Idioma.t("Corta"), "1 min", "2 min", Idioma.t("A mano")},
+                            index(TRAINS, gffpTrain), n -> gffpTrain = TRAINS[n]);
+                    label(c, Idioma.t("Agresividad"));
+                    segments(c, new String[]{"100 %", "125 %", "150 %", "175 %"},
+                            index(BOOSTS, gffpBoost), n -> gffpBoost = BOOSTS[n]);
+                    toggle(c, Idioma.t("Aprender de nuevo"), relearn, () -> relearn = !relearn);
+                    segments(c, new String[]{Idioma.t("Exportar perfil"), Idioma.t("Importar perfil")}, -1,
+                            n -> { if (n == 0) exportProfile(); else importProfile(); });
+                    String m = app == null ? null : getSharedPreferences("gffp", MODE_PRIVATE).getString(app.pkg, null);
+                    if (m != null) {
+                        String[] h = m.substring(0, Math.min(40, m.length())).split(" ");
+                        boolean old = h[0].equals("1");
+                        int times = old || h[1].equals("1") ? 1 : h[1].equals("2") ? 4 : 16;
+                        note(c, String.format(Locale.US, Idioma.t("Modelo x%d · %s muestras"), times, h[old ? 1 : 2]));
+                    }
                     note(c, Idioma.t("Al principio aprende cada juego mostrando mezcla simple: movete y girá la cámara."));
                 }
             });
@@ -521,6 +609,11 @@ public class MainActivity extends Activity {
                         + (scaled ? scale + " % " + Idioma.t("por eje") : "100 %"));
                 slider(c, resSlider, scaled ? (scale - 30) / 70f : 1f, scaled);
             });
+        }
+
+        private int index(int[] values, int value) {
+            for (int i = 0; i < values.length; i++) if (values[i] == value) return i;
+            return -1;
         }
 
         /** Botón del benchmark: un fuego rojo sobre un círculo negro. */
